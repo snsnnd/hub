@@ -1,0 +1,117 @@
+#include "app/application_internal.hpp"
+
+#include <algorithm>
+#include <charconv>
+
+namespace hub {
+
+using namespace app_detail;
+
+namespace {
+
+std::optional<project::Cursor> DecodeCursor(const std::optional<std::string>& cursor) {
+    if (!cursor) return std::nullopt;
+    const auto separator = cursor->find(':');
+    if (separator == std::string::npos || separator == 0 || separator > 19) Invalid("Invalid cursor");
+    std::int64_t timestamp{};
+    const auto* begin = cursor->data();
+    const auto [end, error] = std::from_chars(begin, begin + separator, timestamp);
+    if (error != std::errc{} || end != begin + separator || timestamp < 0) Invalid("Invalid cursor");
+    const auto id = cursor->substr(separator + 1);
+    ValidateId(id);
+    return project::Cursor{timestamp, id};
+}
+
+} // namespace
+
+void Application::Impl::Event(const std::string& type, const Project& project, const User& actor) {
+    database.AppendEvent(DomainEvent{platform::NewId(), type, project.id, project.version,
+                                    actor.id, platform::NowMs(), "{}"});
+}
+
+std::vector<std::string> Application::ProjectCapabilities(const std::string& token, const std::string& id) {
+    ValidateId(id);
+    return impl_->database.WithConnection([&](sqlite3*) {
+        const auto actor = impl_->AuthenticatePrincipal(token);
+        impl_->RequireAccess(actor, id);
+        if (!impl_->projects.Find(id)) throw ApiError(404, "NOT_FOUND", "Project not found");
+        return impl_->Capabilities(actor, id);
+    });
+}
+
+Project Application::CreateProject(const std::string& token, const std::string& slug,
+                                   const std::string& name, const std::string& description) {
+    ValidateSlug(slug);
+    ValidateName(name);
+    ValidateDescription(description);
+    Project project{platform::NewId(), slug, name, description, "active", 1, platform::NowMs()};
+    impl_->database.Transaction([&] {
+        const auto actor = impl_->Authenticate(token);
+        impl_->projects.Insert(project);
+        impl_->identities.GrantOwner(actor.id, project.id);
+        impl_->Event("ProjectCreated", project, actor);
+    });
+    return project;
+}
+
+Project Application::GetProject(const std::string& token, const std::string& id) {
+    const auto actor = impl_->AuthenticatePrincipal(token);
+    ValidateId(id);
+    impl_->RequireAccess(actor, id);
+    const auto project = impl_->projects.Find(id);
+    if (!project) throw ApiError(404, "NOT_FOUND", "Project not found");
+    return *project;
+}
+
+ProjectPage Application::ListProjects(const std::string& token, int limit,
+                                      const std::optional<std::string>& cursor) {
+    const auto actor = impl_->AuthenticatePrincipal(token);
+    if (limit < 1 || limit > 200) Invalid("Limit must be between 1 and 200");
+    const auto after = DecodeCursor(cursor);
+    ProjectPage page;
+    for (const auto& project : impl_->projects.ListAfter(after)) {
+        const auto capabilities = impl_->Capabilities(actor, project.id);
+        if (std::find(capabilities.begin(), capabilities.end(), "project.read") == capabilities.end()) {
+            continue;
+        }
+        if (page.items.size() == static_cast<std::size_t>(limit)) {
+            const auto& last = page.items.back();
+            page.next_cursor = std::to_string(last.created_at) + ":" + last.id;
+            break;
+        }
+        page.items.push_back(project);
+    }
+    return page;
+}
+
+Project Application::UpdateProject(const std::string& token, const std::string& id,
+                                   std::int64_t expected_version,
+                                   const std::optional<std::string>& name,
+                                   const std::optional<std::string>& description) {
+    ValidateId(id);
+    if (!name && !description) Invalid("Provide name or description");
+    if (name) ValidateName(*name);
+    if (description) ValidateDescription(*description);
+    ValidateVersion(expected_version);
+    Project updated;
+    impl_->database.Transaction([&] {
+        const auto actor = impl_->Authenticate(token);
+        impl_->RequireAccess(actor, id, "project.manage");
+        const auto current = impl_->projects.Find(id);
+        if (!current) throw ApiError(404, "NOT_FOUND", "Project not found");
+        if (current->version != expected_version) {
+            throw ApiError(409, "VERSION_CONFLICT", "Project changed; read the latest version");
+        }
+        updated = *current;
+        if (name) updated.name = *name;
+        if (description) updated.description = *description;
+        ++updated.version;
+        if (!impl_->projects.Update(updated, expected_version)) {
+            throw ApiError(409, "VERSION_CONFLICT", "Project changed; read the latest version");
+        }
+        impl_->Event("ProjectChanged", updated, actor);
+    });
+    return updated;
+}
+
+} // namespace hub

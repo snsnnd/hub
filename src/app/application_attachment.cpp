@@ -1,0 +1,207 @@
+#include "app/application_internal.hpp"
+#include "platform/observability.hpp"
+
+namespace hub {
+
+using namespace app_detail;
+
+namespace {
+
+constexpr std::size_t kMaxAttachmentSize = 100 * 1024 * 1024;
+
+bool IsValidUtf8(std::string_view input) {
+    for (std::size_t offset = 0; offset < input.size();) {
+        const auto first = static_cast<unsigned char>(input[offset++]);
+        if (first < 0x80) continue;
+        const int remaining = first >= 0xC2 && first <= 0xDF ? 1 :
+                              first >= 0xE0 && first <= 0xEF ? 2 :
+                              first >= 0xF0 && first <= 0xF4 ? 3 : -1;
+        if (remaining < 0 || input.size() - offset < static_cast<std::size_t>(remaining)) return false;
+        std::uint32_t point = first & ((1U << (6 - remaining)) - 1);
+        for (int index = 0; index < remaining; ++index) {
+            const auto next = static_cast<unsigned char>(input[offset++]);
+            if ((next & 0xC0) != 0x80) return false;
+            point = (point << 6) | (next & 0x3F);
+        }
+        const std::uint32_t minimum = remaining == 1 ? 0x80 : remaining == 2 ? 0x800 : 0x10000;
+        if (point < minimum || point > 0x10FFFF || (point >= 0xD800 && point <= 0xDFFF)) return false;
+    }
+    return true;
+}
+
+void ValidateAttachmentDisplayName(std::string_view name) {
+    if (name.empty() || name.size() > 255 || !IsValidUtf8(name)) {
+        Invalid("display_name must be 1 to 255 bytes of UTF-8");
+    }
+    bool blank = true;
+    for (const unsigned char byte : name) {
+        if (byte < 0x20 || byte == 0x7f) Invalid("display_name contains control characters");
+        if (byte != ' ') blank = false;
+    }
+    if (blank) Invalid("display_name must not be blank");
+}
+
+void ValidateAttachmentContentType(std::string_view type) {
+    if (type.empty() || type.size() > 255) Invalid("content_type must be 1 to 255 bytes");
+    for (const unsigned char byte : type) {
+        if (byte < 0x20 || byte > 0x7e) Invalid("content_type must be printable ASCII");
+    }
+}
+
+} // namespace
+
+int Application::Impl::PurgeExpiredAttachments(std::int64_t cutoff) {
+    int purged = 0;
+    for (const auto& attachment : attachments.ExpiredDeleted(cutoff)) {
+        objects.Remove(attachment.object_key);
+        attachments.Remove(attachment.id);
+        ++purged;
+    }
+    return purged;
+}
+
+void Application::Impl::RequireAttachmentAccess(const Principal& actor, const Repository& repository,
+                                                 const std::string& action) {
+    // Attachment scopes are independent of Git/repository scopes. Humans keep
+    // their existing repository role permissions; Agent writes require an exact repository.
+    const auto permission = actor.human
+        ? (action == "attachment.write" ? "repository.write" : "repository.read") : action;
+    if (!CanRepositoryAction(actor, repository, permission)) {
+        throw ApiError(404, "NOT_FOUND", "Attachment not found");
+    }
+}
+
+Attachment Application::AccessAttachment(const std::string& token, const std::string& id,
+                                         const std::string& action, Repository* repository) {
+    ValidateId(id);
+    return impl_->database.WithConnection([&](sqlite3*) {
+        // Deletion remains human-only, even for an Agent with read/write scopes.
+        const auto actor = impl_->AuthenticatePrincipal(token);
+        if (action == "project.manage" && actor.agent) {
+            throw ApiError(403, "PERMISSION_DENIED", "Attachment deletion requires a human");
+        }
+        const auto attachment = impl_->attachments.Find(id);
+        if (!attachment) throw ApiError(404, "NOT_FOUND", "Attachment not found");
+        const auto owner = impl_->repositories.Find(attachment->repository_id);
+        if (!owner || owner->state == "provisioning") {
+            throw ApiError(404, "NOT_FOUND", "Attachment not found");
+        }
+        if (action == "project.manage") impl_->RequireAccess(actor, owner->project_id, action);
+        else impl_->RequireAttachmentAccess(actor, *owner, action);
+        if (repository) *repository = *owner;
+        return *attachment;
+    });
+}
+
+Attachment Application::CreateAttachment(const std::string& token, const std::string& repository_id,
+                                         const std::string& kind, const std::string& display_name,
+                                         const std::string& content_type, std::string_view content) {
+    ValidateId(repository_id);
+    // Serialize authorization and publication against in-process revoke/grant changes.
+    return impl_->database.WithConnection([&](sqlite3*) {
+        const auto authorize = [&] {
+            const auto actor = impl_->AuthenticatePrincipal(token);
+            const auto repository = impl_->repositories.Find(repository_id);
+            if (!repository || repository->state == "provisioning") {
+                throw ApiError(404, "NOT_FOUND", "Repository not found");
+            }
+            impl_->RequireAttachmentAccess(actor, *repository, "attachment.write");
+            if (repository->state != "ready") {
+                throw ApiError(409, "REPOSITORY_NOT_WRITABLE", "Repository is not writable");
+            }
+            return actor;
+        };
+        const auto actor = authorize();
+        const auto actual_kind = kind.empty() ? std::string("attachment") : kind;
+        if (actual_kind != "attachment") Invalid("kind must be attachment");
+        ValidateAttachmentDisplayName(display_name);
+        ValidateAttachmentContentType(content_type);
+        if (content.size() > kMaxAttachmentSize) {
+            throw ApiError(413, "PAYLOAD_TOO_LARGE", "附件超过 100 MiB");
+        }
+        Attachment attachment;
+        attachment.id = platform::NewId();
+        attachment.repository_id = repository_id;
+        attachment.kind = actual_kind;
+        attachment.display_name = display_name;
+        attachment.object_key = attachment::ObjectStore::NewKey();
+        attachment.content_type = content_type;
+        attachment.size = static_cast<std::int64_t>(content.size());
+        attachment.sha256 = attachment::ObjectStore::Sha256Hex(content);
+        attachment.state = "ready";
+        attachment.creator_kind = actor.human ? "user" : "service_account";
+        attachment.creator_id = actor.human ? actor.human->id : actor.agent->service_account_id;
+        attachment.created_at = platform::NowMs();
+        attachment.version = 1;
+        const auto staged = impl_->objects.Stage(content);
+        impl_->objects.Publish(staged, attachment.object_key);
+        try {
+            impl_->database.Transaction([&] {
+                // A token may have expired while hashing/staging the buffered body.
+                const auto current_actor = authorize();
+                impl_->attachments.Insert(attachment);
+                impl_->database.AppendAudit({0, platform::NewId(), platform::CurrentRequestContext().request_id,
+                    current_actor.ActorId(), "AttachmentCreated", "success", attachment.id, platform::NowMs()});
+            });
+        } catch (...) {
+            impl_->objects.Remove(attachment.object_key);
+            throw;
+        }
+        return attachment;
+    });
+}
+
+Page<Attachment> Application::ListAttachments(const std::string& token, const std::string& repository_id,
+                                               int limit, const std::optional<std::string>& cursor) {
+    ValidateId(repository_id);
+    const auto after = ListCursor(limit, cursor);
+    return impl_->database.WithConnection([&](sqlite3*) {
+        const auto actor = impl_->AuthenticatePrincipal(token);
+        const auto repository = impl_->repositories.Find(repository_id);
+        if (!repository || repository->state == "provisioning") {
+            throw ApiError(404, "NOT_FOUND", "Repository not found");
+        }
+        impl_->RequireAttachmentAccess(actor, *repository, "attachment.read");
+        return MakePage(impl_->attachments.List(repository_id, after, limit + 1), limit);
+    });
+}
+
+Attachment Application::GetAttachment(const std::string& token, const std::string& id) {
+    return AccessAttachment(token, id, "attachment.read");
+}
+
+AttachmentContent Application::OpenAttachmentContent(const std::string& token, const std::string& id) {
+    auto attachment = AccessAttachment(token, id, "attachment.read");
+    AttachmentContent content;
+    content.path = impl_->objects.PathFor(attachment.object_key);
+    if (!impl_->objects.Exists(attachment.object_key)) {
+        throw ApiError(503, "STORAGE_UNAVAILABLE", "附件对象不存在");
+    }
+    content.attachment = std::move(attachment);
+    return content;
+}
+
+void Application::DeleteAttachment(const std::string& token, const std::string& id,
+                                   std::int64_t expected_version) {
+    Repository repository;
+    const auto attachment = AccessAttachment(token, id, "project.manage", &repository);
+    if (repository.state == "reconciling") {
+        throw ApiError(409, "REPOSITORY_RECONCILING", "Reconcile the repository before deleting attachments");
+    }
+    MatchVersion(attachment.version, expected_version);
+    impl_->database.Transaction([&] {
+        if (!impl_->attachments.MarkDeleted(id, platform::NowMs(), expected_version)) {
+            throw ApiError(409, "VERSION_CONFLICT", "Resource changed; read the latest version");
+        }
+        const auto& context = platform::CurrentRequestContext();
+        impl_->database.AppendAudit({0, platform::NewId(), context.request_id, context.actor_id,
+            "AttachmentDeleted", "success", id, platform::NowMs()});
+    });
+}
+
+int Application::PurgeDeletedAttachments(std::int64_t cutoff_ms) {
+    if (cutoff_ms < 0) Invalid("Invalid retention cutoff");
+    return impl_->PurgeExpiredAttachments(cutoff_ms);
+}
+
+} // namespace hub

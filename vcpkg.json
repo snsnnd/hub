@@ -1,0 +1,19 @@
+{
+  "name": "hub",
+  "version-string": "0.5.0",
+  "description": "Private-network C++ engineering platform",
+  "dependencies": [
+    {
+      "name": "drogon",
+      "default-features": false
+    },
+    {
+      "name": "sqlite3",
+      "features": [
+        "fts5"
+      ]
+    },
+    "openssl",
+    "jsoncpp"
+  ]
+}

@@ -1,0 +1,10 @@
+/out/
+/build/
+/.deps/
+/data/
+/backups/
+/CMakeUserPresets.json
+/.vs/
+*.user
+__pycache__/
+*.pyc

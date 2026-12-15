@@ -1,0 +1,36 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <string_view>
+
+namespace hub::attachment {
+
+// 本地对象目录实现：data/objects/<k0k1>/<k2k3>/<key>。
+// 不暴露供应商 SDK 类型；未来替换外部存储时只替换本类。
+class ObjectStore {
+public:
+    explicit ObjectStore(std::filesystem::path root);
+
+    const std::filesystem::path& Root() const { return root_; }
+
+    static std::string NewKey();
+    static bool ValidKey(std::string_view key);
+    static std::string Sha256Hex(std::string_view content);
+
+    std::filesystem::path PathFor(const std::string& key) const;
+    // 写入临时文件并返回路径；失败时抛 503。
+    std::filesystem::path Stage(std::string_view content);
+    // 同卷原子 rename；失败时清理临时文件并抛 503。
+    void Publish(const std::filesystem::path& staged, const std::string& key);
+    void Remove(const std::string& key);
+    bool Exists(const std::string& key) const;
+    // 删除 .tmp 下修改时间早于 cutoff_ms 的临时文件，返回删除数量。
+    int CleanupTemporary(std::int64_t cutoff_ms);
+
+private:
+    std::filesystem::path root_;
+};
+
+}
