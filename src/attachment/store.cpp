@@ -1,6 +1,7 @@
 #include "attachment/store.hpp"
 
 #include "platform/database.hpp"
+#include "contracts/error.hpp"
 
 namespace hub::attachment {
 
@@ -129,6 +130,124 @@ void Store::Remove(const std::string& id) {
         platform::Statement remove(database, "DELETE FROM file_attachments WHERE id=?");
         remove.Bind(1, id);
         remove.Step();
+    });
+}
+
+void Store::InsertUpload(const UploadSession& upload) {
+    database_.Transaction([&] {
+        database_.WithConnection([&](sqlite3* database) {
+            // Reserve declared bytes, not only the bytes already on disk, so
+            // parallel sessions cannot all pass a free-space check at offset 0.
+            platform::Statement quota(database,
+                "SELECT COUNT(*),COALESCE(SUM(total_size),0),"
+                "COALESCE(SUM(CASE WHEN creator_kind=? AND creator_id=? THEN 1 ELSE 0 END),0),"
+                "COALESCE(SUM(CASE WHEN creator_kind=? AND creator_id=? THEN total_size ELSE 0 END),0),"
+                "COALESCE(SUM(CASE WHEN repository_id=? THEN total_size ELSE 0 END),0) "
+                "FROM attachment_upload_sessions");
+            quota.Bind(1, upload.creator_kind);
+            quota.Bind(2, upload.creator_id);
+            quota.Bind(3, upload.creator_kind);
+            quota.Bind(4, upload.creator_id);
+            quota.Bind(5, upload.repository_id);
+            quota.Step();
+            constexpr std::int64_t gib = 1024LL * 1024 * 1024;
+            if (quota.Int64(0) >= 128 || quota.Int64(1) + upload.total_size > 8 * gib ||
+                quota.Int64(2) >= 8 || quota.Int64(3) + upload.total_size > 2 * gib ||
+                quota.Int64(4) + upload.total_size > 4 * gib) {
+                throw ApiError(429, "UPLOAD_CAPACITY_LIMIT", "Too many pending uploads or reserved upload bytes");
+            }
+            platform::Statement insert(database,
+                "INSERT INTO attachment_upload_sessions(id,repository_id,display_name,content_type,total_size,"
+                "uploaded_size,creator_kind,creator_id,created_at,updated_at,expires_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+            insert.Bind(1, upload.id);
+            insert.Bind(2, upload.repository_id);
+            insert.Bind(3, upload.display_name);
+            insert.Bind(4, upload.content_type);
+            insert.Bind(5, upload.total_size);
+            insert.Bind(6, upload.uploaded_size);
+            insert.Bind(7, upload.creator_kind);
+            insert.Bind(8, upload.creator_id);
+            insert.Bind(9, upload.created_at);
+            insert.Bind(10, upload.updated_at);
+            insert.Bind(11, upload.expires_at);
+            insert.Step();
+        });
+    });
+}
+
+std::optional<UploadSession> Store::FindUpload(const std::string& id) {
+    return database_.WithConnection([&](sqlite3* database) -> std::optional<UploadSession> {
+        platform::Statement query(database,
+            "SELECT id,repository_id,display_name,content_type,total_size,uploaded_size,creator_kind,"
+            "creator_id,created_at,updated_at,expires_at FROM attachment_upload_sessions WHERE id=?");
+        query.Bind(1, id);
+        if (!query.Step()) return std::nullopt;
+        UploadSession upload;
+        upload.id = query.Text(0);
+        upload.repository_id = query.Text(1);
+        upload.display_name = query.Text(2);
+        upload.content_type = query.Text(3);
+        upload.total_size = query.Int64(4);
+        upload.uploaded_size = query.Int64(5);
+        upload.creator_kind = query.Text(6);
+        upload.creator_id = query.Text(7);
+        upload.created_at = query.Int64(8);
+        upload.updated_at = query.Int64(9);
+        upload.expires_at = query.Int64(10);
+        return upload;
+    });
+}
+
+bool Store::AdvanceUpload(const std::string& id, std::int64_t expected_offset,
+                          std::int64_t uploaded_size, std::int64_t updated_at,
+                          std::int64_t expires_at) {
+    return database_.WithConnection([&](sqlite3* database) {
+        platform::Statement update(database,
+            "UPDATE attachment_upload_sessions SET uploaded_size=?,updated_at=?,expires_at=? "
+            "WHERE id=? AND uploaded_size=?");
+        update.Bind(1, uploaded_size);
+        update.Bind(2, updated_at);
+        update.Bind(3, expires_at);
+        update.Bind(4, id);
+        update.Bind(5, expected_offset);
+        update.Step();
+        return sqlite3_changes(database) == 1;
+    });
+}
+
+void Store::RemoveUpload(const std::string& id) {
+    database_.WithConnection([&](sqlite3* database) {
+        platform::Statement remove(database, "DELETE FROM attachment_upload_sessions WHERE id=?");
+        remove.Bind(1, id);
+        remove.Step();
+    });
+}
+
+std::vector<UploadSession> Store::ListUploads(std::int64_t expires_at_most) {
+    return database_.WithConnection([&](sqlite3* database) {
+        platform::Statement query(database,
+            "SELECT id,repository_id,display_name,content_type,total_size,uploaded_size,creator_kind,"
+            "creator_id,created_at,updated_at,expires_at FROM attachment_upload_sessions "
+            "WHERE expires_at<=? ORDER BY expires_at");
+        query.Bind(1, expires_at_most);
+        std::vector<UploadSession> result;
+        while (query.Step()) {
+            UploadSession upload;
+            upload.id = query.Text(0);
+            upload.repository_id = query.Text(1);
+            upload.display_name = query.Text(2);
+            upload.content_type = query.Text(3);
+            upload.total_size = query.Int64(4);
+            upload.uploaded_size = query.Int64(5);
+            upload.creator_kind = query.Text(6);
+            upload.creator_id = query.Text(7);
+            upload.created_at = query.Int64(8);
+            upload.updated_at = query.Int64(9);
+            upload.expires_at = query.Int64(10);
+            result.push_back(std::move(upload));
+        }
+        return result;
     });
 }
 

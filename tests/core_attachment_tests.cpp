@@ -1,9 +1,11 @@
 #include "core_test_support.hpp"
 #include "attachment/store.hpp"
+#include "attachment/object_store.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <future>
 #include <iterator>
 
 namespace hub::tests {
@@ -215,6 +217,7 @@ void TestAttachmentMigration() {
             "DROP TABLE iam_agent_token_scopes_new;"
             "ALTER TABLE iam_service_accounts DROP COLUMN version;"
             "DROP INDEX job_attempt_runner_active;"
+            "DROP TABLE attachment_upload_sessions;"
             "DROP TABLE platform_ssh_certificates; DROP TABLE platform_environment_ssh_configs;"
             "DROP TABLE platform_deployment_events; DROP TABLE platform_deployments;"
             "DROP TABLE platform_release_artifacts; DROP TABLE platform_environments;"
@@ -247,11 +250,86 @@ void TestAttachmentMigration() {
             reject("creator_id='missing'", SQLITE_CONSTRAINT_FOREIGNKEY);
         });
         SqlConnection inspect(path);
-        Check(inspect.Count("SELECT MAX(version) FROM schema_migrations") == 16 &&
-                  inspect.Count("SELECT COUNT(*) FROM schema_migrations") == 16 &&
+        Check(inspect.Count("SELECT MAX(version) FROM schema_migrations") == 17 &&
+                  inspect.Count("SELECT COUNT(*) FROM schema_migrations") == 17 &&
                   inspect.Count("SELECT COUNT(*) FROM iam_agent_token_scopes") == 2 &&
                   inspect.Count("SELECT COUNT(*) FROM pragma_foreign_key_check") == 0,
               "v13 migration lost scopes, changed history, or broke FK integrity/idempotency");
+    }
+}
+
+void TestChunkedUploadDurabilityAndCapacity() {
+    TempDirectory temp;
+    std::string repository_id, upload_id;
+    {
+        Application app(temp.path);
+        app.InitializeAdmin("admin", "test-admin-password");
+        const auto admin = app.Login("admin", "test-admin-password").access_token;
+        const auto project = app.CreateProject(admin, "chunks", "Chunks", "");
+        repository_id = app.CreateRepository(admin, project.id, "files", "Files", "", "main").id;
+        const auto upload = app.InitAttachmentUpload(admin, repository_id, "resume.txt", "text/plain", 6);
+        upload_id = upload.upload_id;
+        app.AppendAttachmentUploadChunk(admin, repository_id, upload_id, 0, "abc");
+    }
+    {
+        // Simulate a crash after file I/O but before committing the new offset.
+        std::ofstream tail(temp.path / "objects" / ".tmp" / ("upload-" + upload_id + ".part"),
+                           std::ios::binary | std::ios::app);
+        tail << "unacknowledged";
+    }
+    {
+        Application reopened(temp.path);
+        const auto admin = reopened.Login("admin", "test-admin-password").access_token;
+        Check(reopened.GetAttachmentUploadOffset(admin, repository_id, upload_id) == 3,
+              "Upload offset did not survive restart");
+        const auto append = [&] {
+            try {
+                reopened.AppendAttachmentUploadChunk(admin, repository_id, upload_id, 3, "def");
+                return true;
+            } catch (const ApiError& error) {
+                Check(error.status() == 409 && error.code() == "UPLOAD_OFFSET_MISMATCH",
+                      "Concurrent chunk append failed with an unexpected error");
+                return false;
+            }
+        };
+        auto first = std::async(std::launch::async, append);
+        auto second = std::async(std::launch::async, append);
+        Check(static_cast<int>(first.get()) + static_cast<int>(second.get()) == 1,
+              "Concurrent chunks did not serialize at the persisted offset");
+        const auto completed = reopened.CompleteAttachmentUpload(
+            admin, repository_id, upload_id, "resume.txt", "text/plain", 6);
+        Check(completed.sha256 == attachment::ObjectStore::Sha256Hex("abcdef"),
+              "Resumed attachment has the wrong digest");
+        std::vector<std::string> sessions;
+        for (int index = 0; index < 8; ++index) {
+            sessions.push_back(reopened.InitAttachmentUpload(
+                admin, repository_id, "pending.txt", "text/plain", 1).upload_id);
+        }
+        ExpectError(429, "UPLOAD_CAPACITY_LIMIT", [&] {
+            reopened.InitAttachmentUpload(admin, repository_id, "too-many.txt", "text/plain", 1);
+        });
+        SqlConnection inspect(temp.path / "db" / "hub.db");
+        inspect.Execute("UPDATE attachment_upload_sessions SET created_at=0,updated_at=0,expires_at=0;");
+        reopened.InitAttachmentUpload(admin, repository_id, "fresh.txt", "text/plain", 1);
+        Check(inspect.Count("SELECT COUNT(*) FROM attachment_upload_sessions") == 1,
+              "Runtime expiry did not reclaim abandoned sessions before reserving capacity");
+        for (const auto& id : sessions) {
+            Check(!std::filesystem::exists(temp.path / "objects" / ".tmp" / ("upload-" + id + ".part")),
+                  "Runtime expiry left an abandoned temporary file");
+        }
+    }
+    {
+        SqlConnection legacy(temp.path / "db" / "hub.db");
+        legacy.Execute("DROP TABLE attachment_upload_sessions; DELETE FROM schema_migrations WHERE version=17;");
+    }
+    {
+        platform::Database migrated(temp.path / "db" / "hub.db");
+        attachment::Store uploads(migrated);
+        Check(uploads.ListUploads(platform::NowMs()).empty(),
+              "Schema 16 to 17 migration did not create an empty upload-session table");
+        SqlConnection inspect(temp.path / "db" / "hub.db");
+        Check(inspect.Count("SELECT MAX(version) FROM schema_migrations") == 17,
+              "Schema 16 database was not upgraded to schema 17");
     }
 }
 
@@ -287,6 +365,61 @@ void TestAttachments() {
         std::ifstream input(opened.path, std::ios::binary);
         const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
         Check(bytes == content, "Attachment content did not round-trip");
+
+        const auto bob_project = app.CreateProject(bob_token, "bob-files", "Bob Files", "");
+        const auto bob_repository = app.CreateRepository(bob_token, bob_project.id, "files", "Files", "", "main");
+        const auto upload_session = app.InitAttachmentUpload(
+            alice_token, repository.id, "chunked.txt", "text/plain", 11);
+        Check(upload_session.uploaded_bytes == 0 && upload_session.total_size == 11 &&
+                  upload_session.chunk_size == 4 * 1024 * 1024,
+              "Chunked upload session metadata is invalid");
+        Check(app.AppendAttachmentUploadChunk(alice_token, repository.id,
+                                              upload_session.upload_id, 0, "hello ") == 6,
+              "Chunked upload did not advance");
+        Check(app.GetAttachmentUploadOffset(alice_token, repository.id,
+                                            upload_session.upload_id) == 6,
+              "Chunked upload offset was not persisted");
+        ExpectError(404, "NOT_FOUND", [&] {
+            app.GetAttachmentUploadOffset(bob_token, bob_repository.id, upload_session.upload_id);
+        });
+        ExpectError(404, "NOT_FOUND", [&] {
+            app.GetAttachmentUploadOffset(admin_token, repository.id, upload_session.upload_id);
+        });
+        ExpectError(409, "UPLOAD_OFFSET_MISMATCH", [&] {
+            app.AppendAttachmentUploadChunk(alice_token, repository.id,
+                                            upload_session.upload_id, 0, "different");
+        });
+        Check(app.AppendAttachmentUploadChunk(alice_token, repository.id,
+                                              upload_session.upload_id, 6, "world") == 11,
+              "Chunked upload did not reach the declared size");
+        ExpectError(409, "UPLOAD_METADATA_MISMATCH", [&] {
+            app.CompleteAttachmentUpload(alice_token, repository.id, upload_session.upload_id,
+                                         "other.txt", "text/plain", 11);
+        });
+        const auto chunked = app.CompleteAttachmentUpload(
+            alice_token, repository.id, upload_session.upload_id,
+            "chunked.txt", "text/plain", 11);
+        std::ifstream chunked_input(app.OpenAttachmentContent(alice_token, chunked.id).path,
+                                    std::ios::binary);
+        const std::string chunked_bytes((std::istreambuf_iterator<char>(chunked_input)),
+                                        std::istreambuf_iterator<char>());
+        Check(chunked_bytes == "hello world" && chunked.creator_id == alice.id,
+              "Chunked attachment content or creator is invalid");
+        ExpectError(404, "NOT_FOUND", [&] {
+            app.GetAttachmentUploadOffset(alice_token, repository.id, upload_session.upload_id);
+        });
+
+        const auto expired_upload = app.InitAttachmentUpload(
+            alice_token, repository.id, "expired.txt", "text/plain", 1);
+        SqlConnection upload_inspect(temp.path / "db" / "hub.db");
+        upload_inspect.Execute(("UPDATE attachment_upload_sessions SET created_at=0,updated_at=0,expires_at=0 WHERE id='" +
+                                expired_upload.upload_id + "'").c_str());
+        ExpectError(404, "NOT_FOUND", [&] {
+            app.GetAttachmentUploadOffset(alice_token, repository.id, expired_upload.upload_id);
+        });
+        Check(!std::filesystem::exists(temp.path / "objects" / ".tmp" /
+                                       ("upload-" + expired_upload.upload_id + ".part")),
+              "Expired upload temporary file was not reclaimed");
 
         ExpectError(404, "NOT_FOUND", [&] {
             app.GetAttachment(bob_token, attachment.id);
@@ -344,11 +477,17 @@ void TestAttachments() {
         purged_object = temp.path / "objects" / second.object_key.substr(0, 2) /
                         second.object_key.substr(2, 2) / second.object_key;
         Check(std::filesystem::is_regular_file(purged_object), "Second attachment object is missing");
+        const auto abandoned = app.InitAttachmentUpload(
+            alice_token, repository.id, "abandoned.txt", "text/plain", 3);
+        app.AppendAttachmentUploadChunk(alice_token, repository.id, abandoned.upload_id, 0, "abc");
+        const auto abandoned_path = temp.path / "objects" / ".tmp" /
+                                    ("upload-" + abandoned.upload_id + ".part");
         app.DeleteRepository(alice_token, repository.id, 3);
         ExpectError(404, "NOT_FOUND", [&] { app.GetAttachment(alice_token, second.id); });
         Check(app.PurgeDeletedRepositories(hub::platform::NowMs() + 1) == 1,
               "Purge did not remove the deleted repository");
         Check(!std::filesystem::exists(purged_object), "Repository purge left attachment objects behind");
+        Check(!std::filesystem::exists(abandoned_path), "Repository purge left upload temporary files behind");
     }
     {
         SqlConnection inspect(temp.path / "db" / "hub.db");
@@ -365,6 +504,7 @@ void TestAttachments() {
         Check(!std::filesystem::exists(temporary), "Stale temporary object was not cleaned up");
     }
     TestAgentAttachments();
+    TestChunkedUploadDurabilityAndCapacity();
     TestAttachmentMigration();
 }
 

@@ -245,6 +245,10 @@ int Application::PurgeDeletedRepositories(std::int64_t cutoff_ms) {
         const auto keys = impl_->attachments.KeysForRepository(id);
         impl_->git.PurgeTrash(id);
         impl_->knowledge_index.Purge(id);
+        // Remove upload staging before the FK cascade drops its session metadata.
+        for (const auto& upload : impl_->attachments.ListUploads()) {
+            if (upload.repository_id == id) impl_->objects.RemoveUploadTemp(upload.id);
+        }
         impl_->database.Transaction([&] { impl_->repositories.Purge(id); });
         for (const auto& key : keys) impl_->objects.Remove(key);
         ++purged;

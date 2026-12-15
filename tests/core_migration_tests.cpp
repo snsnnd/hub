@@ -50,7 +50,7 @@ void TestV1Migration() {
         Check(app.GetUser(token, user_id).version == 1, "Migrated user version is invalid");
     }
     SqlConnection inspect(database_path);
-    Check(inspect.Count("SELECT MAX(version) FROM schema_migrations") == 16, "Database did not migrate to v16");
+    Check(inspect.Count("SELECT MAX(version) FROM schema_migrations") == 17, "Database did not migrate to v17");
     Check(inspect.Count("SELECT COUNT(*) FROM iam_service_accounts") == 0,
           "Service account table was not created by the v8 migration");
     Check(inspect.Count("SELECT COUNT(*) FROM job_jobs") == 0,
@@ -111,6 +111,7 @@ void TestV1Migration() {
         "version INTEGER NOT NULL DEFAULT 1 CHECK(version>=1));"
         "ALTER TABLE job_runners DROP COLUMN platform;"
         "ALTER TABLE iam_service_accounts DROP COLUMN version;"
+        "DROP TABLE attachment_upload_sessions;"
         "DROP TABLE platform_ssh_certificates; DROP TABLE platform_environment_ssh_configs;"
         "DROP TABLE platform_deployment_events; DROP TABLE platform_deployments;"
         "DROP TABLE platform_release_artifacts; DROP TABLE platform_environments;"
@@ -154,9 +155,9 @@ void TestV1Migration() {
                   runner->max_concurrency == 2 && runner->version == 4 &&
                   runner->last_seen_at == 123 && runner->created_at == 100,
               "v11 migration did not preserve the existing runner and empty platform default");
-        Check(inspect.Count("SELECT MAX(version) FROM schema_migrations") == 16 &&
-                  inspect.Count("SELECT COUNT(*) FROM schema_migrations") == 16,
-              "v12-v16 migration is not idempotent or changed migration history");
+        Check(inspect.Count("SELECT MAX(version) FROM schema_migrations") == 17 &&
+                  inspect.Count("SELECT COUNT(*) FROM schema_migrations") == 17,
+              "v12-v17 migration is not idempotent or changed migration history");
         Check(inspect.Count("SELECT COUNT(*) FROM platform_environment_ssh_configs") == 0 &&
                   inspect.Count("SELECT COUNT(*) FROM platform_ssh_certificates") == 0,
               "v16 migration did not start with empty SSH tables");

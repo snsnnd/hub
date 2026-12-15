@@ -250,7 +250,7 @@ void TestRepositoryLifecycleManagement() {
           "RepositoryArchived event was not appended");
     Check(inspect.Count("SELECT COUNT(*) FROM outbox_events WHERE type='RepositoryRestored'") == 1,
           "RepositoryRestored event was not appended");
-    Check(inspect.Count("SELECT MAX(version) FROM schema_migrations") == 16, "Database did not migrate to v16");
+    Check(inspect.Count("SELECT MAX(version) FROM schema_migrations") == 17, "Database did not migrate to v17");
     const std::string retained_audit = "SELECT COUNT(*) FROM audit_events WHERE action='RepositoryDeleted' AND target='" + repository_id + "'";
     Check(inspect.Count(retained_audit.c_str()) == 1, "Physical repository purge erased its audit history");
 }

@@ -414,6 +414,15 @@ drogon::HttpResponsePtr DispatchImpl(Application& application,
             return *response;
         }
     }
+    if (method == drogon::Patch) {
+        const auto parts = PathParts(path);
+        if (parts.size() == 7 && parts[2] == "repositories" && IsUuid(parts[3]) &&
+            parts[4] == "attachments" && parts[5] == "uploads" && IsUuid(parts[6])) {
+            if (const auto response = DispatchAttachmentRoutes(application, request, request_id, path, parts)) {
+                return *response;
+            }
+        }
+    }
     if (request->body().size() > kMaxBodySize) {
         throw ApiError(413, "PAYLOAD_TOO_LARGE", "JSON body exceeds 1 MiB");
     }

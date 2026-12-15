@@ -154,7 +154,7 @@ void Database::Migrate() {
                 version = query.Int64(0);
             }
         }
-        if (version > 16) {
+        if (version > 17) {
             throw ApiError(503, "SCHEMA_VERSION_UNSUPPORTED", "数据库版本高于当前程序支持范围");
         }
         if (version < 1) {
@@ -722,6 +722,28 @@ void Database::Migrate() {
                 "ON platform_ssh_certificates(environment_id,id);"
             );
             Statement record(database_, "INSERT INTO schema_migrations(version,applied_at) VALUES(16,?)");
+            record.Bind(1, NowMs());
+            record.Step();
+        }
+        if (version < 17) {
+            Execute(
+                "CREATE TABLE attachment_upload_sessions ("
+                "id TEXT PRIMARY KEY NOT NULL,"
+                "repository_id TEXT NOT NULL REFERENCES repository_repositories(id) ON DELETE CASCADE,"
+                "display_name TEXT NOT NULL CHECK(length(display_name) BETWEEN 1 AND 255),"
+                "content_type TEXT NOT NULL CHECK(length(content_type) BETWEEN 1 AND 255),"
+                "total_size INTEGER NOT NULL CHECK(total_size BETWEEN 0 AND 536870912),"
+                "uploaded_size INTEGER NOT NULL DEFAULT 0 CHECK(uploaded_size BETWEEN 0 AND total_size),"
+                "creator_kind TEXT NOT NULL CHECK(creator_kind IN ('user','service_account')),"
+                "creator_id TEXT NOT NULL,"
+                "created_at INTEGER NOT NULL CHECK(created_at>=0),"
+                "updated_at INTEGER NOT NULL CHECK(updated_at>=created_at),"
+                "expires_at INTEGER NOT NULL CHECK(expires_at>=updated_at)"
+                ");"
+                "CREATE INDEX attachment_upload_sessions_expiry ON attachment_upload_sessions(expires_at);"
+                "CREATE INDEX attachment_upload_sessions_repository ON attachment_upload_sessions(repository_id,id);"
+            );
+            Statement record(database_, "INSERT INTO schema_migrations(version,applied_at) VALUES(17,?)");
             record.Bind(1, NowMs());
             record.Step();
         }

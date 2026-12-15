@@ -95,7 +95,7 @@ int RunHttpServer(std::shared_ptr<Application> application, const std::string& h
     auto pool = std::make_shared<WorkerPool>(4, 128);
     auto git_pool = std::make_shared<WorkerPool>(2, 16);
     drogon::app().setThreadNum(2).setClientMaxBodySize(kMaxTransportBodySize)
-        .setClientMaxMemoryBodySize(kMaxTransportBodySize).addListener(host, port);
+        .setClientMaxMemoryBodySize(kMaxMemoryBodySize).addListener(host, port);
     drogon::app().registerHandlerViaRegex(
         "/.*",
         [application, pool, git_pool](const drogon::HttpRequestPtr& request,

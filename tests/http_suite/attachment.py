@@ -5,6 +5,65 @@ import uuid
 
 
 class AttachmentTests(object):
+    def test_18_chunked_attachments(self):
+        project = self.new_project()
+        repositories = "/api/v1/projects/" + project["id"] + "/repositories"
+        _, repo, _ = self.request("POST", repositories, self.alice_token,
+                                  {"slug": "chunks-" + uuid.uuid4().hex[:12], "name": "Chunks"}, expected=201)
+        _, sibling, _ = self.request("POST", repositories, self.alice_token,
+                                     {"slug": "sibling-" + uuid.uuid4().hex[:12], "name": "Sibling"}, expected=201)
+        base = "/api/v1/repositories/" + repo["id"] + "/attachments/uploads"
+        # Exercise the 4 MiB client chunk size, beyond the ordinary JSON body limit.
+        content = bytes(range(256)) * (16 * 1024) + b"chunked-upload-tail"
+        metadata = {"display_name": "chunked.bin", "content_type": "application/octet-stream",
+                    "total_size": len(content)}
+        _, session, _ = self.request("POST", base, self.alice_token, metadata, expected=201)
+        route = base + "/" + session["upload_id"]
+        self.assertEqual(session["uploaded_bytes"], 0)
+        self.assertEqual(session["chunk_size"], 4 * 1024 * 1024)
+        self.request("GET", route, self.bob_token, expected=404)
+        self.request("GET", route, self.admin_token, expected=404)
+        foreign = "/api/v1/repositories/" + sibling["id"] + "/attachments/uploads/" + session["upload_id"]
+        self.request("PATCH", foreign, self.alice_token, raw=b"x",
+                     headers={"X-Upload-Offset": "0"}, expected=404)
+        self.request("PATCH", base + "/" + str(uuid.uuid4()), self.alice_token, raw=b"x",
+                     headers={"X-Upload-Offset": "0"}, expected=404)
+        for offset in ("-1", "0junk", "+0", "9223372036854775808"):
+            self.request("PATCH", route, self.alice_token, raw=b"x",
+                         headers={"X-Upload-Offset": offset}, expected=400)
+        split = 4 * 1024 * 1024
+        _, progress, _ = self.request("PATCH", route, self.alice_token, raw=content[:split],
+                                      headers={"Content-Type": "application/octet-stream",
+                                               "X-Upload-Offset": "0"})
+        self.assertEqual(progress["uploaded_bytes"], split)
+        self.request("PATCH", route, self.alice_token, raw=b"conflicting bytes",
+                     headers={"X-Upload-Offset": "0"}, expected=409)
+        _, progress, _ = self.request("GET", route, self.alice_token)
+        self.assertEqual(progress["uploaded_bytes"], split)
+        self.request("POST", route + "/complete", self.alice_token, metadata, expected=409)
+        self.request("PATCH", route, self.alice_token, raw=content[split:] + b"overflow",
+                     headers={"X-Upload-Offset": str(split)}, expected=413)
+        self.request("PATCH", route, self.alice_token, raw=content[split:],
+                     headers={"X-Upload-Offset": str(split)})
+        self.request("POST", route + "/complete", self.alice_token,
+                     dict(metadata, display_name="changed.bin"), expected=409)
+        _, attachment, _ = self.request("POST", route + "/complete", self.alice_token, metadata, expected=201)
+        self.assertEqual(attachment["size"], len(content))
+        self.assertEqual(attachment["sha256"], hashlib.sha256(content).hexdigest())
+        request = urllib.request.Request(self.base_url + attachment["download_url"],
+                                         headers={"Authorization": "Bearer " + self.alice_token})
+        with urllib.request.urlopen(request, timeout=15) as response:
+            self.assertEqual(response.read(), content)
+        self.request("GET", route, self.alice_token, expected=404)
+        self.request("POST", route + "/complete", self.alice_token, metadata, expected=404)
+        self.request("POST", base, self.alice_token, dict(metadata, total_size=536870913), expected=413)
+        empty_metadata = dict(metadata, display_name="empty.bin", total_size=0)
+        _, empty_session, _ = self.request("POST", base, self.alice_token, empty_metadata, expected=201)
+        _, empty, _ = self.request("POST", base + "/" + empty_session["upload_id"] + "/complete",
+                                   self.alice_token, empty_metadata, expected=201)
+        self.assertEqual(empty["size"], 0)
+        self.assertEqual(empty["sha256"], hashlib.sha256(b"").hexdigest())
+
     def test_18_agent_attachments(self):
         project = self.new_project()
         other_project = self.new_project()
@@ -44,6 +103,18 @@ class AttachmentTests(object):
         reader = issue(["attachment.read"], [repo["id"]])["access_token"]
         writer = issue(["attachment.write"], [repo["id"]], [project["id"]])["access_token"]
         both = issue(["attachment.read", "attachment.write"], [repo["id"]])
+        chunk_base = route + "/uploads"
+        chunk_metadata = {"display_name": "agent-chunk.txt", "content_type": "text/plain", "total_size": 3}
+        self.request("POST", chunk_base, reader, chunk_metadata, expected=404)
+        _, chunk_session, _ = self.request("POST", chunk_base, writer, chunk_metadata, expected=201)
+        chunk_route = chunk_base + "/" + chunk_session["upload_id"]
+        self.request("GET", chunk_route, reader, expected=404)
+        self.request("PATCH", chunk_route, writer, raw=b"abc", headers={"X-Upload-Offset": "0"})
+        _, chunk_attachment, _ = self.request("POST", chunk_route + "/complete", writer, chunk_metadata, expected=201)
+        self.assertEqual(chunk_attachment["creator"], {"kind": "service_account", "id": account["id"]})
+        # Keep the existing list-pagination assertions independent of the chunk regression.
+        self.request("DELETE", "/api/v1/attachments/" + chunk_attachment["id"], self.alice_token,
+                     headers={"If-Match": '"v1"'}, expected=204)
         project_reader = issue(["attachment.read"], projects=[project["id"]])["access_token"]
         legacy = issue(["repository.read", "repository.write"], [repo["id"]])["access_token"]
         issue(["attachment.write"], projects=[project["id"]], expected=400)

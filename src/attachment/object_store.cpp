@@ -74,6 +74,83 @@ std::string ObjectStore::Sha256Hex(std::string_view content) {
     return result;
 }
 
+std::string ObjectStore::Sha256File(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) StorageFailure("无法读取暂存附件文件");
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    if (!context || EVP_DigestInit_ex(context.get(), EVP_sha256(), nullptr) != 1) {
+        throw ApiError(500, "INTERNAL_ERROR", "无法初始化附件摘要上下文");
+    }
+    char buffer[64 * 1024];
+    while (input) {
+        input.read(buffer, sizeof(buffer));
+        const auto count = input.gcount();
+        if (count > 0 && EVP_DigestUpdate(context.get(), buffer, static_cast<std::size_t>(count)) != 1) {
+            throw ApiError(500, "INTERNAL_ERROR", "无法计算附件摘要");
+        }
+    }
+    if (!input.eof()) StorageFailure("无法读取完整的附件暂存文件");
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int length{};
+    if (EVP_DigestFinal_ex(context.get(), digest, &length) != 1) {
+        throw ApiError(500, "INTERNAL_ERROR", "无法完成附件摘要计算");
+    }
+    static const char hex[] = "0123456789abcdef";
+    std::string result;
+    result.reserve(static_cast<std::size_t>(length) * 2);
+    for (unsigned int index = 0; index < length; ++index) {
+        result.push_back(hex[digest[index] >> 4]);
+        result.push_back(hex[digest[index] & 0x0f]);
+    }
+    return result;
+}
+
+std::filesystem::path ObjectStore::UploadTempPath(const std::string& upload_id) const {
+    return root_ / ".tmp" / ("upload-" + upload_id + ".part");
+}
+
+void ObjectStore::CreateUploadTemp(const std::string& upload_id) {
+    const auto path = UploadTempPath(upload_id);
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    if (!output) StorageFailure("无法创建分片暂存文件");
+}
+
+std::int64_t ObjectStore::StagedUploadSize(const std::string& upload_id) const {
+    const auto path = UploadTempPath(upload_id);
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(path, error)) return -1;
+    const auto size = std::filesystem::file_size(path, error);
+    return error ? -1 : static_cast<std::int64_t>(size);
+}
+
+std::int64_t ObjectStore::AppendUploadChunk(const std::string& upload_id, std::int64_t offset,
+                                            std::string_view chunk) {
+    const auto path = UploadTempPath(upload_id);
+    const auto current = StagedUploadSize(upload_id);
+    if (current < 0) StorageFailure("分片暂存文件不存在");
+    if (offset < 0 || offset != current) {
+        throw ApiError(409, "UPLOAD_OFFSET_MISMATCH",
+                       "分片偏移量不匹配，当前已接收 " + std::to_string(current) + " 字节");
+    }
+    std::ofstream output(path, std::ios::binary | std::ios::app);
+    if (!output) StorageFailure("无法打开分片暂存文件");
+    output.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+    output.flush();
+    if (!output) StorageFailure("写入分片暂存文件失败");
+    return current + static_cast<std::int64_t>(chunk.size());
+}
+
+void ObjectStore::TruncateUpload(const std::string& upload_id, std::int64_t size) {
+    std::error_code error;
+    std::filesystem::resize_file(UploadTempPath(upload_id), static_cast<std::uintmax_t>(size), error);
+    if (error) StorageFailure("无法回滚分片暂存文件");
+}
+
+void ObjectStore::RemoveUploadTemp(const std::string& upload_id) {
+    std::error_code error;
+    std::filesystem::remove(UploadTempPath(upload_id), error);
+}
+
 std::filesystem::path ObjectStore::PathFor(const std::string& key) const {
     if (!ValidKey(key)) {
         throw ApiError(500, "INTERNAL_ERROR", "对象 key 非法");

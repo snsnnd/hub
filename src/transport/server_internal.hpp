@@ -21,6 +21,8 @@ class Application;
 namespace hub::transport {
 
 constexpr std::size_t kMaxTransportBodySize = 128 * 1024 * 1024;
+constexpr std::size_t kMaxMemoryBodySize = 4 * 1024 * 1024;   // Cap per-request RAM buffer at 4 MiB
+constexpr std::size_t kMaxChunkBodySize = 8 * 1024 * 1024;    // Max single chunk size for resumable upload
 
 drogon::HttpResponsePtr JsonResponse(const Json::Value& value, int status,
                                      const std::string& request_id);

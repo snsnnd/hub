@@ -1,8 +1,8 @@
 # Hub 接手文档（Agent Handoff）
 
-- 更新日期：2026-12-07
-- 当前版本：Hub 0.5.0，数据库 schema 15，OpenAPI 0.10.0（77 个 path / 106 个操作）
-- 当前状态：Linux 上可运行、可真实 clone/fetch/push 的模块化单体后端；Windows/MSVC 未实测
+- 更新日期：2026-12-16
+- 当前版本：Hub 0.5.0，数据库 schema 17，OpenAPI 0.12.0（83 个 path / 117 个操作）
+- 当前状态：Linux 上可运行、可真实 clone/fetch/push 的模块化单体后端，附独立 Web 前端；Windows/MSVC 未实测
 - 适用读者：下一个接手本仓库的 Agent 或工程师
 
 ## 0. 30 秒摘要
@@ -29,10 +29,20 @@ Hub 是一个 C++20 私网研发平台后端（Drogon + SQLite + OpenSSL）。�
 
 16. **环境 / 发布 / 部署（schema 15）**：`platform_environments`、`platform_releases`、`platform_release_artifacts`、`platform_deployments`、`platform_deployment_events`；Job `kind` 扩展为 `build|deploy`。发布要求同仓库已成功 build Job，服务端逐制品重算 SHA-256 并保存不可变快照；环境使用 Runner 相同的 platform/labels 目标语法，创建/修改/删除/部署/回滚/取消/对账均要求人类 `project.manage`（Agent 403，非成员 404）。部署从 release commit 读取并校验 `.hub/deploy.json`（version=1、1—50 个 argv step、可选 argv `health_check`，拒绝未知字段与 shell/环境/URL），作为 `kind=deploy` Job 交给 `hub-runner` 执行；health check 失败为 `HEALTH_CHECK_FAILED`。lease 过期使部署和环境进入 `unknown` 并阻止新部署，必须由运维 `POST /deployments/{id}/reconcile` 显式收口；不自动重试。成功部署/回滚后才切换 `current_release_id`，`previous_release_id` 保留旧发布。
 
-未实现：PR/评审（用户明确暂缓）、Agent 附件删除/平台管理、任意 shell/主机/路径/凭据注入、部署 unknown 后自动重试、租约/fencing 之外的远端恰好一次保证、Git tag 自动嵌入发布、复杂多 Runner 调度、向量/语义检索、前端。FTS5 仍是知识库检索默认实现。
+17. **Web 前端与安全分片上传（schema 17）**：从用户提供的 bundle 整合 `web/`，独立 React/Vite 构建，生产通过同源静态服务器反代后端；不嵌入 `hub-server`。修正 labels 字典、版本化 mutation 的 If-Match、用户/团队/Runner 创建契约、暂存变更的分支与基线绑定，以及内容指纹恢复。上传会话落库绑定发起 Principal、仓库、文件名/类型/声明大小；512 MiB 文件、8 MiB 分片、24 小时闲置到期，精确 offset 追加、并发串行、启动时回滚未确认尾部；每身份 8 会话/2 GiB、每仓库 4 GiB、全局 128 会话/8 GiB 暂存保留容量。过期临时文件在启动及新会话初始化前回收；完成阶段流式 SHA-256，下载改为文件响应。详见 [Web 使用与边界](web/README.md)。
+
+未实现：PR/评审（用户明确暂缓）、Agent 附件删除/平台管理、任意 shell/主机/路径/凭据注入、部署 unknown 后自动重试、租约/fencing 之外的远端恰好一次保证、Git tag 自动嵌入发布、复杂多 Runner 调度、向量/语义检索、所有 Web 列表的完整翻页控件。FTS5 仍是知识库检索默认实现。
 
 
 不要把 `docs/00–13` 与 `docs/15 §4` 中的规划当成已实现；代码与测试、`api/openapi.json`、Wiki（`docs/wiki/`）才是现状真相源。文档分工与冲突处理见 `docs/00` 第 1 节。
+
+## Web 整合验证（2026-12-16）
+
+- 使用锁文件 `npm ci`，`npm test` 33/33 通过（版本化 mutation、上传内容指纹/响应丢失恢复、直接对照 OpenAPI 的 17 项请求契约）；`npm run typecheck`、`npm run build` 成功，`npm audit` 0 漏洞。
+- Linux Debug 最终全部 target 构建成功；CTest 6/6 通过：core 86.40s、process 2.16s、runner-lifecycle 26.86s、HTTP 137.81s、CLI 38.03s、performance 21.95s，总计 313.30s。
+- 新增 schema 16→17、会话重启恢复/未确认尾部回滚、并发精确 offset、容量限制/运行时回收、仓库 purge 联动清理、跨 Principal/仓库隔离、Agent scope 和真实 4 MiB HTTP 分片/内容摘要回归。OpenAPI 为 83 paths / 117 operations，631 个内部引用全部可解析。
+- 首轮全套曾在 SSH HTTP 用例建立本地连接时超时；未通过修改超时或重试测试掩盖，随后两轮完整 CTest 均 6/6。命令包装器结尾的临时 cwd 缺失仍可能给出 exit 1，以 CMake/CTest 自身输出为准。
+- Web 构建仍有主 JS chunk 超过 500 kB 的非阻断警告；未执行真实浏览器逐页验收、Windows/MSVC、Release 或 sanitizer 验证。生产静态文件位于 `web/dist/`，不自动启动/替换运行中的服务；部署方式与已知 UI 边界见 `web/README.md`。
 
 ## 本轮环境/发布/部署验证（2026-12-07）
 

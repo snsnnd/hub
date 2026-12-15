@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Hub backend API",
-    "version": "0.11.0",
-    "description": "Local-first Hub backend: accounts, teams, project roles, Git repository hosting over the official git-http-backend smart HTTP protocol, atomic multi-file commits, a read-only knowledge base indexed from repository Markdown, attachments, persistent build Jobs, bounded environment deployment, and short-lived Ed25519 SSH user certificates. JSON application bodies are limited to 1 MiB; Git smart HTTP and multipart attachment bodies are limited to 128 MiB, with attachments capped at 100 MiB per file. Releases snapshot succeeded build artifacts and their SHA-256; environments describe a platform/label target; deployments execute the argv-only .hub/deploy.json manifest from the release commit through hub-runner, with an optional argv health_check. Deployment lease expiry becomes unknown and blocks the environment until an operator reconciles it; there is no automatic retry. SSH supports only ssh-ed25519 user certificates, issues them for 1 to 1800 seconds (default 600) with only the permit-pty extension, and never persists the certificate blob. Schema 16 adds per-environment SSH configuration and certificate issue metadata."
+    "version": "0.12.0",
+    "description": "Local-first Hub backend: accounts, teams, project roles, Git repository hosting over the official git-http-backend smart HTTP protocol, atomic multi-file commits, a read-only knowledge base indexed from repository Markdown, attachments, persistent build Jobs, bounded environment deployment, and short-lived Ed25519 SSH user certificates. JSON application bodies are limited to 1 MiB; Git smart HTTP and multipart attachment bodies are limited to 128 MiB, with attachments capped at 100 MiB per file. Releases snapshot succeeded build artifacts and their SHA-256; environments describe a platform/label target; deployments execute the argv-only .hub/deploy.json manifest from the release commit through hub-runner, with an optional argv health_check. Deployment lease expiry becomes unknown and blocks the environment until an operator reconciles it; there is no automatic retry. SSH supports only ssh-ed25519 user certificates, issues them for 1 to 1800 seconds (default 600) with only the permit-pty extension, and never persists the certificate blob. Schema 16 adds per-environment SSH configuration and certificate issue metadata. Schema 17 adds durable resumable attachment sessions bound to the initiating principal, exact repository, immutable metadata and declared size, with a 512 MiB file ceiling, 8 MiB chunk ceiling and 24-hour inactivity expiry. Pending upload capacity is limited to 8 sessions/2 GiB per principal, 4 GiB per repository and 128 sessions/8 GiB globally; expired sessions are reclaimed on startup and before new initialization."
   },
   "security": [
     {
@@ -1726,7 +1726,7 @@
         "tags": [
           "Attachments"
         ],
-        "description": "Humans require repository.read; Agents require attachment.read and access to the exact owning repository, checked again on every request against token expiry/revocation and current grants. Unauthorized or deleted resources return 404. Returns stored bytes with attachment Content-Disposition and Cache-Control: no-store. Download is buffered, not streaming; Range is ignored and the full body is returned.",
+        "description": "Humans require repository.read; Agents require attachment.read and access to the exact owning repository, checked again on every request against token expiry/revocation and current grants. Unauthorized or deleted resources return 404. Returns stored bytes with attachment Content-Disposition and Cache-Control: no-store. Download uses a file-backed response rather than loading the whole attachment into the application response buffer; Range is ignored and the full body is returned.",
         "responses": {
           "200": {
             "$ref": "#/components/responses/AttachmentContent"
@@ -3706,6 +3706,169 @@
         "responses": {
           "201": {
             "$ref": "#/components/responses/SshCertificateCreated"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/repositories/{id}/attachments/uploads": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RepositoryId"
+        }
+      ],
+      "post": {
+        "operationId": "initializeAttachmentUpload",
+        "tags": [
+          "Attachments"
+        ],
+        "description": "Creates a durable resumable-upload session bound to the authenticated principal and exact repository. Sessions expire after 24 hours of inactivity. Requires the same write authorization as attachment creation. Maximum declared size is 512 MiB.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentUploadInitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Upload session created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentUploadSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/repositories/{id}/attachments/uploads/{upload_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RepositoryId"
+        },
+        {
+          "name": "upload_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getAttachmentUpload",
+        "tags": [
+          "Attachments"
+        ],
+        "description": "Returns the durable offset only to the principal that initialized the session, after rechecking current repository authorization and expiry.",
+        "responses": {
+          "200": {
+            "description": "Current upload offset",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentUploadStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "appendAttachmentUploadChunk",
+        "tags": [
+          "Attachments"
+        ],
+        "description": "Appends one binary chunk at the exact persisted offset. A chunk is at most 8 MiB and may not exceed the total size declared at initialization. Overlapping or conflicting retransmissions return 409; clients should query the current offset after an ambiguous network failure.",
+        "parameters": [
+          {
+            "name": "X-Upload-Offset",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Chunk persisted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentUploadStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/repositories/{id}/attachments/uploads/{upload_id}/complete": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RepositoryId"
+        },
+        {
+          "name": "upload_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "completeAttachmentUpload",
+        "tags": [
+          "Attachments"
+        ],
+        "description": "Verifies the persisted session ownership, repository, immutable metadata and exact declared size, streams SHA-256 from disk, atomically publishes the object, and removes the session.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentUploadInitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "$ref": "#/components/responses/AttachmentCreated"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -8569,6 +8732,89 @@
             "minimum": 1,
             "maximum": 1800,
             "default": 600
+          }
+        }
+      },
+      "AttachmentUploadInitRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "display_name",
+          "total_size"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "content_type": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "default": "application/octet-stream"
+          },
+          "total_size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 536870912
+          }
+        }
+      },
+      "AttachmentUploadSession": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "upload_id",
+          "uploaded_bytes",
+          "total_size",
+          "chunk_size",
+          "max_size"
+        ],
+        "properties": {
+          "upload_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "uploaded_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total_size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "chunk_size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "max_size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
+      "AttachmentUploadStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "upload_id",
+          "uploaded_bytes"
+        ],
+        "properties": {
+          "upload_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "uploaded_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       }

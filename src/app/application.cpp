@@ -120,6 +120,18 @@ Application::Impl::Impl(const std::filesystem::path& path, const std::filesystem
     git.RecoverOperations();
     const auto now = platform::NowMs();
     try {
+        // SQLite records the acknowledged prefix. An interrupted append may
+        // have written extra bytes before its offset was committed; discard
+        // that unacknowledged tail when recovering under the instance lock.
+        for (const auto& upload : attachments.ListUploads()) {
+            const auto size = objects.StagedUploadSize(upload.id);
+            if (upload.expires_at <= now || size < upload.uploaded_size) {
+                objects.RemoveUploadTemp(upload.id);
+                attachments.RemoveUpload(upload.id);
+            } else if (size > upload.uploaded_size) {
+                objects.TruncateUpload(upload.id, upload.uploaded_size);
+            }
+        }
         objects.CleanupTemporary(now - kAttachmentTempRetentionMs);
     } catch (...) {
     }

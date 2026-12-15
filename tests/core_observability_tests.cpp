@@ -153,6 +153,7 @@ void TestObservability() {
             "DROP TABLE iam_agent_token_repositories; DROP TABLE iam_agent_token_projects;"
             "DROP TABLE iam_agent_token_scopes; DROP TABLE iam_agent_tokens;"
             "DROP TABLE iam_service_accounts;"
+            "DROP TABLE attachment_upload_sessions;"
             "DROP TABLE platform_ssh_certificates; DROP TABLE platform_environment_ssh_configs;"
             "DROP TABLE platform_deployment_events; DROP TABLE platform_deployments;"
             "DROP TABLE platform_release_artifacts; DROP TABLE platform_environments;"
@@ -174,7 +175,7 @@ void TestObservability() {
     }
     {
         SqlConnection connection(legacy_path);
-        connection.Execute("INSERT INTO schema_migrations VALUES(17,0)");
+        connection.Execute("INSERT INTO schema_migrations VALUES(18,0)");
     }
     ExpectError(503, "SCHEMA_VERSION_UNSUPPORTED", [&] { Database future(legacy_path); });
 
