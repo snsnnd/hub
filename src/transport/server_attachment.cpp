@@ -220,6 +220,74 @@ std::optional<drogon::HttpResponsePtr> DispatchAttachmentRoutes(
     const std::string& request_id, const std::string& path,
     const std::vector<std::string>& parts) {
     const auto method = request->method();
+    // Resumable chunked upload endpoints:
+    //   POST  /api/v1/repositories/:id/attachments/uploads
+    //   GET   /api/v1/repositories/:id/attachments/uploads/:upload_id
+    //   PATCH /api/v1/repositories/:id/attachments/uploads/:upload_id
+    //   POST  /api/v1/repositories/:id/attachments/uploads/:upload_id/complete
+    if (parts.size() >= 6 && parts[2] == "repositories" && IsUuid(parts[3]) &&
+        parts[4] == "attachments" && parts[5] == "uploads") {
+        const auto token = Token(request);
+        const auto& repo_id = parts[3];
+        if (parts.size() == 6 && method == drogon::Post) {
+            const auto body = ParseObject(request, {"display_name", "content_type", "total_size"});
+            const auto display_name = RequiredString(body, "display_name");
+            const auto content_type = OptionalString(body, "content_type")
+                                          .value_or("application/octet-stream");
+            if (!body.isMember("total_size") || !body["total_size"].isInt64()) {
+                Invalid("total_size must be an integer");
+            }
+            const auto session = application.InitAttachmentUpload(
+                token, repo_id, display_name, content_type, body["total_size"].asInt64());
+            Json::Value resp(Json::objectValue);
+            resp["upload_id"] = session.upload_id;
+            resp["uploaded_bytes"] = Json::Int64(session.uploaded_bytes);
+            resp["total_size"] = Json::Int64(session.total_size);
+            resp["chunk_size"] = Json::Int64(session.chunk_size);
+            resp["max_size"] = Json::Int64(session.max_size);
+            return JsonResponse(resp, 201, request_id);
+        }
+        if (parts.size() == 7 && IsUuid(parts[6]) && method == drogon::Get) {
+            const auto offset = application.GetAttachmentUploadOffset(token, repo_id, parts[6]);
+            Json::Value resp(Json::objectValue);
+            resp["upload_id"] = parts[6];
+            resp["uploaded_bytes"] = Json::Int64(offset);
+            return JsonResponse(resp, 200, request_id);
+        }
+        if (parts.size() == 7 && IsUuid(parts[6]) && method == drogon::Patch) {
+            if (request->body().size() > kMaxChunkBodySize) {
+                throw ApiError(413, "PAYLOAD_TOO_LARGE", "单个分片超过 8 MiB 上限");
+            }
+            const auto offset_header = request->getHeader("x-upload-offset");
+            if (offset_header.empty()) Invalid("X-Upload-Offset header is required");
+            std::int64_t offset = -1;
+            try {
+                offset = std::stoll(offset_header);
+            } catch (...) {
+                Invalid("X-Upload-Offset must be a non-negative integer");
+            }
+            const auto uploaded = application.AppendAttachmentUploadChunk(
+                token, repo_id, parts[6], offset, request->body());
+            Json::Value resp(Json::objectValue);
+            resp["upload_id"] = parts[6];
+            resp["uploaded_bytes"] = Json::Int64(uploaded);
+            return JsonResponse(resp, 200, request_id);
+        }
+        if (parts.size() == 8 && IsUuid(parts[6]) && parts[7] == "complete" && method == drogon::Post) {
+            const auto body = ParseObject(request, {"display_name", "content_type", "total_size"});
+            const auto display_name = RequiredString(body, "display_name");
+            const auto content_type = OptionalString(body, "content_type")
+                                          .value_or("application/octet-stream");
+            if (!body.isMember("total_size") || !body["total_size"].isInt64()) {
+                Invalid("total_size must be an integer");
+            }
+            const auto attachment = application.CompleteAttachmentUpload(
+                token, repo_id, parts[6], display_name, content_type, body["total_size"].asInt64());
+            auto response = JsonResponse(AttachmentJson(attachment), 201, request_id);
+            response->addHeader("Location", "/api/v1/attachments/" + attachment.id);
+            return response;
+        }
+    }
     if (method == drogon::Get && IsAttachmentUploadPath(path)) {
         const auto token = Token(request);
         const auto limit = Limit(request);
@@ -235,19 +303,16 @@ std::optional<drogon::HttpResponsePtr> DispatchAttachmentRoutes(
         const auto& id = parts[3];
         if (parts.size() == 5 && parts[4] == "content" && method == drogon::Get) {
                 auto content = application.OpenAttachmentContent(token, id);
-                std::ifstream input(content.path, std::ios::binary);
-                if (!input) {
+                if (!std::filesystem::is_regular_file(content.path)) {
                     throw ApiError(503, "STORAGE_UNAVAILABLE", "附件对象不存在");
                 }
-                std::string body((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-                auto response = drogon::HttpResponse::newHttpResponse();
-                response->setStatusCode(drogon::k200OK);
+                auto response = drogon::HttpResponse::newFileResponse(
+                    content.path.string(), "", drogon::CT_CUSTOM);
                 response->setContentTypeString(content.attachment.content_type);
                 response->addHeader("Content-Disposition",
                                     AttachmentDisposition(content.attachment.display_name));
                 response->addHeader("Cache-Control", "no-store");
                 response->addHeader("X-Request-Id", request_id);
-                response->setBody(std::move(body));
                 return response;
             }
             if (parts.size() == 4 && method == drogon::Get) {

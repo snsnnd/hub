@@ -7,7 +7,9 @@ using namespace app_detail;
 
 namespace {
 
-constexpr std::size_t kMaxAttachmentSize = 100 * 1024 * 1024;
+constexpr std::size_t kMaxAttachmentSize = 100 * 1024 * 1024;         // Legacy single-POST ceiling
+constexpr std::int64_t kMaxChunkedAttachmentSize = 512LL * 1024 * 1024; // Resumable chunked ceiling (512 MiB)
+constexpr std::int64_t kDefaultChunkSize = 4LL * 1024 * 1024;           // 4 MiB per chunk
 
 bool IsValidUtf8(std::string_view input) {
     for (std::size_t offset = 0; offset < input.size();) {
@@ -205,3 +207,135 @@ int Application::PurgeDeletedAttachments(std::int64_t cutoff_ms) {
 }
 
 } // namespace hub
+
+Application::ChunkedUploadSession Application::InitAttachmentUpload(
+    const std::string& token, const std::string& repository_id,
+    const std::string& display_name, const std::string& content_type,
+    std::int64_t total_size) {
+    ValidateId(repository_id);
+    return impl_->database.WithConnection([&](sqlite3*) {
+        const auto actor = impl_->AuthenticatePrincipal(token);
+        const auto repository = impl_->repositories.Find(repository_id);
+        if (!repository || repository->state == "provisioning") {
+            throw ApiError(404, "NOT_FOUND", "Repository not found");
+        }
+        impl_->RequireAttachmentAccess(actor, *repository, "attachment.write");
+        if (repository->state != "ready") {
+            throw ApiError(409, "REPOSITORY_NOT_WRITABLE", "Repository is not writable");
+        }
+        ValidateAttachmentDisplayName(display_name);
+        ValidateAttachmentContentType(content_type);
+        if (total_size < 0 || total_size > kMaxChunkedAttachmentSize) {
+            throw ApiError(413, "PAYLOAD_TOO_LARGE", "分片上传单文件上限为 512 MiB");
+        }
+        return ChunkedUploadSession{
+            platform::NewId(), 0, total_size, kDefaultChunkSize, kMaxChunkedAttachmentSize
+        };
+    });
+}
+
+std::int64_t Application::GetAttachmentUploadOffset(const std::string& token,
+                                                    const std::string& repository_id,
+                                                    const std::string& upload_id) {
+    ValidateId(repository_id);
+    ValidateId(upload_id);
+    return impl_->database.WithConnection([&](sqlite3*) {
+        const auto actor = impl_->AuthenticatePrincipal(token);
+        const auto repository = impl_->repositories.Find(repository_id);
+        if (!repository || repository->state == "provisioning") {
+            throw ApiError(404, "NOT_FOUND", "Repository not found");
+        }
+        impl_->RequireAttachmentAccess(actor, *repository, "attachment.write");
+        return impl_->objects.StagedUploadSize(upload_id);
+    });
+}
+
+std::int64_t Application::AppendAttachmentUploadChunk(const std::string& token,
+                                                      const std::string& repository_id,
+                                                      const std::string& upload_id,
+                                                      std::int64_t offset,
+                                                      std::string_view chunk) {
+    ValidateId(repository_id);
+    ValidateId(upload_id);
+    return impl_->database.WithConnection([&](sqlite3*) {
+        const auto actor = impl_->AuthenticatePrincipal(token);
+        const auto repository = impl_->repositories.Find(repository_id);
+        if (!repository || repository->state == "provisioning") {
+            throw ApiError(404, "NOT_FOUND", "Repository not found");
+        }
+        impl_->RequireAttachmentAccess(actor, *repository, "attachment.write");
+        if (repository->state != "ready") {
+            throw ApiError(409, "REPOSITORY_NOT_WRITABLE", "Repository is not writable");
+        }
+        if (offset + static_cast<std::int64_t>(chunk.size()) > kMaxChunkedAttachmentSize) {
+            throw ApiError(413, "PAYLOAD_TOO_LARGE", "分片累计大小超过 512 MiB 上限");
+        }
+        return impl_->objects.AppendUploadChunk(upload_id, offset, chunk);
+    });
+}
+
+Attachment Application::CompleteAttachmentUpload(const std::string& token,
+                                                 const std::string& repository_id,
+                                                 const std::string& upload_id,
+                                                 const std::string& display_name,
+                                                 const std::string& content_type,
+                                                 std::int64_t expected_size) {
+    ValidateId(repository_id);
+    ValidateId(upload_id);
+    return impl_->database.WithConnection([&](sqlite3*) {
+        const auto authorize = [&] {
+            const auto actor = impl_->AuthenticatePrincipal(token);
+            const auto repository = impl_->repositories.Find(repository_id);
+            if (!repository || repository->state == "provisioning") {
+                throw ApiError(404, "NOT_FOUND", "Repository not found");
+            }
+            impl_->RequireAttachmentAccess(actor, *repository, "attachment.write");
+            if (repository->state != "ready") {
+                throw ApiError(409, "REPOSITORY_NOT_WRITABLE", "Repository is not writable");
+            }
+            return actor;
+        };
+        const auto actor = authorize();
+        ValidateAttachmentDisplayName(display_name);
+        ValidateAttachmentContentType(content_type);
+        const auto actual_size = impl_->objects.StagedUploadSize(upload_id);
+        if (actual_size != expected_size) {
+            throw ApiError(409, "UPLOAD_INCOMPLETE",
+                           "分片未完整上传：已接收 " + std::to_string(actual_size) +
+                           " 字节，期望 " + std::to_string(expected_size) + " 字节");
+        }
+        if (actual_size > kMaxChunkedAttachmentSize) {
+            impl_->objects.RemoveUploadTemp(upload_id);
+            throw ApiError(413, "PAYLOAD_TOO_LARGE", "附件超过 512 MiB 上限");
+        }
+        const auto staged = impl_->objects.UploadTempPath(upload_id);
+        Attachment attachment;
+        attachment.id = platform::NewId();
+        attachment.repository_id = repository_id;
+        attachment.kind = "attachment";
+        attachment.display_name = display_name;
+        attachment.object_key = attachment::ObjectStore::NewKey();
+        attachment.content_type = content_type;
+        attachment.size = actual_size;
+        attachment.sha256 = attachment::ObjectStore::Sha256File(staged);
+        attachment.state = "ready";
+        attachment.creator_kind = actor.human ? "user" : "service_account";
+        attachment.creator_id = actor.human ? actor.human->id : actor.agent->service_account_id;
+        attachment.created_at = platform::NowMs();
+        attachment.version = 1;
+        impl_->objects.Publish(staged, attachment.object_key);
+        try {
+            impl_->database.Transaction([&] {
+                const auto current_actor = authorize();
+                impl_->attachments.Insert(attachment);
+                impl_->database.AppendAudit({0, platform::NewId(), platform::CurrentRequestContext().request_id,
+                    current_actor.ActorId(), "AttachmentCreated", "success", attachment.id, platform::NowMs()});
+            });
+        } catch (...) {
+            impl_->objects.Remove(attachment.object_key);
+            throw;
+        }
+        return attachment;
+    });
+}
+

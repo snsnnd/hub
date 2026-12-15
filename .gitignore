@@ -8,3 +8,7 @@
 *.user
 __pycache__/
 *.pyc
+
+# Web frontend
+web/node_modules/
+web/dist/

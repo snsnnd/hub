@@ -238,9 +238,34 @@ public:
         const std::string& token, const std::string& environment_id, int limit,
         const std::optional<std::string>& cursor);
     SshCaInfo GetSshCa(const std::string& token);
+    struct ChunkedUploadSession {
+        std::string upload_id;
+        std::int64_t uploaded_bytes{};
+        std::int64_t total_size{};
+        std::int64_t chunk_size{};
+        std::int64_t max_size{};
+    };
     Attachment CreateAttachment(const std::string& token, const std::string& repository_id,
                                 const std::string& kind, const std::string& display_name,
                                 const std::string& content_type, std::string_view content);
+    ChunkedUploadSession InitAttachmentUpload(const std::string& token,
+                                              const std::string& repository_id,
+                                              const std::string& display_name,
+                                              const std::string& content_type,
+                                              std::int64_t total_size);
+    std::int64_t GetAttachmentUploadOffset(const std::string& token,
+                                           const std::string& repository_id,
+                                           const std::string& upload_id);
+    std::int64_t AppendAttachmentUploadChunk(const std::string& token,
+                                             const std::string& repository_id,
+                                             const std::string& upload_id,
+                                             std::int64_t offset, std::string_view chunk);
+    Attachment CompleteAttachmentUpload(const std::string& token,
+                                        const std::string& repository_id,
+                                        const std::string& upload_id,
+                                        const std::string& display_name,
+                                        const std::string& content_type,
+                                        std::int64_t expected_size);
     Page<Attachment> ListAttachments(const std::string& token, const std::string& repository_id,
                                      int limit, const std::optional<std::string>& cursor);
     Attachment GetAttachment(const std::string& token, const std::string& id);
