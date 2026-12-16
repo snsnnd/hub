@@ -156,7 +156,6 @@ Attachment Application::CreateAttachment(const std::string& token, const std::st
             impl_->objects.Remove(attachment.object_key);
             throw;
         }
-        impl_->objects.RemoveUploadTemp(upload_id);
         return attachment;
     });
 }
@@ -392,6 +391,21 @@ Attachment Application::CompleteAttachmentUpload(const std::string& token,
                            "分片未完整上传：已接收 " + std::to_string(upload->uploaded_size) +
                            " 字节，期望 " + std::to_string(upload->total_size) + " 字节");
         }
+        const auto staged = impl_->objects.UploadTempPath(upload_id);
+        Attachment attachment;
+        attachment.id = platform::NewId();
+        attachment.repository_id = repository_id;
+        attachment.kind = "attachment";
+        attachment.display_name = upload->display_name;
+        attachment.object_key = attachment::ObjectStore::NewKey();
+        attachment.content_type = upload->content_type;
+        attachment.size = actual_size;
+        attachment.sha256 = attachment::ObjectStore::Sha256File(staged);
+        attachment.state = "ready";
+        attachment.creator_kind = upload->creator_kind;
+        attachment.creator_id = upload->creator_id;
+        attachment.created_at = platform::NowMs();
+        attachment.version = 1;
         impl_->objects.PublishCopy(staged, attachment.object_key);
         try {
             impl_->database.Transaction([&] {

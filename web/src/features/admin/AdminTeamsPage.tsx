@@ -4,7 +4,6 @@ import { Plus, Trash2, UserPlus } from 'lucide-react';
 import { adminApi } from '../../api/endpoints';
 import type { Team } from '../../api/types';
 import {
-  Badge,
   Button,
   ConfirmDialog,
   CopyButton,
@@ -27,7 +26,6 @@ export function AdminTeamsPage() {
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [memberUserId, setMemberUserId] = useState('');
-  const [memberRole, setMemberRole] = useState<'owner' | 'member'>('member');
   const [deleteTeamTarget, setDeleteTeamTarget] = useState<Team | null>(null);
   const [removeMemberTarget, setRemoveMemberTarget] = useState<{ userId: string; label: string } | null>(null);
 
@@ -81,7 +79,7 @@ export function AdminTeamsPage() {
   });
 
   const addMemberMutation = useMutation({
-    mutationFn: () => adminApi.putTeamMember(selectedTeam!.id, memberUserId.trim(), memberRole),
+    mutationFn: () => adminApi.putTeamMember(selectedTeam!.id, memberUserId.trim(), selectedTeam!.version),
     onSuccess: () => {
       setMemberUserId('');
       void qc.invalidateQueries({ queryKey: ['admin-teams'] });
@@ -90,7 +88,7 @@ export function AdminTeamsPage() {
   });
 
   const removeMemberMutation = useMutation({
-    mutationFn: (userId: string) => adminApi.removeTeamMember(selectedTeam!.id, userId),
+    mutationFn: (userId: string) => adminApi.removeTeamMember(selectedTeam!.id, userId, selectedTeam!.version),
     onSuccess: () => {
       setRemoveMemberTarget(null);
       void qc.invalidateQueries({ queryKey: ['admin-teams'] });
@@ -210,14 +208,6 @@ export function AdminTeamsPage() {
                       placeholder="输入用户 UUID"
                       className="flex-1 min-w-[200px] h-8 px-3 border border-[#D4D4CF] rounded-xl text-xs font-mono focus:outline-none focus:border-[#0B63CE]"
                     />
-                    <select
-                      value={memberRole}
-                      onChange={(e) => setMemberRole(e.target.value as 'owner' | 'member')}
-                      className="h-8 px-2.5 border border-[#D4D4CF] rounded-xl text-xs bg-white"
-                    >
-                      <option value="member">member</option>
-                      <option value="owner">owner</option>
-                    </select>
                     <Button type="submit" size="sm" disabled={addMemberMutation.isPending}>
                       <UserPlus className="w-3.5 h-3.5" />
                       添加成员
@@ -232,18 +222,15 @@ export function AdminTeamsPage() {
                         <div className="px-4 py-6 text-center text-xs text-[#8A8A84]">该团队暂无成员</div>
                       ) : (
                         (membersQuery.data?.items || []).map((m) => (
-                          <div key={m.user_id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
-                            <span className="font-mono text-[#161615]">{m.username || m.user_id}</span>
-                            <div className="flex items-center gap-2">
-                              <Badge tone={m.role === 'owner' ? 'blue' : 'slate'}>{m.role}</Badge>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => setRemoveMemberTarget({ userId: m.user_id, label: m.username || m.user_id })}
-                              >
-                                <Trash2 className="w-3.5 h-3.5 text-[#C81E1E]" />
-                              </Button>
-                            </div>
+                          <div key={m.id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
+                            <span className="font-mono text-[#161615]">{m.username}</span>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => setRemoveMemberTarget({ userId: m.id, label: m.username })}
+                            >
+                              <Trash2 className="w-3.5 h-3.5 text-[#C81E1E]" />
+                            </Button>
                           </div>
                         ))
                       )}

@@ -40,7 +40,6 @@ import type {
   SshCaInfo,
   SshCertificate,
   Team,
-  TeamMember,
   TreeListing,
   User,
 } from './types';
@@ -514,11 +513,11 @@ export const adminApi = {
   deleteTeam: (id: string, version: number) =>
     apiFetch<void>(`/api/v1/teams/${id}`, { method: 'DELETE', version, responseType: 'void' }),
   listTeamMembers: (teamId: string) =>
-    apiFetch<{ items: TeamMember[] }>(`/api/v1/teams/${teamId}/members`),
-  putTeamMember: (teamId: string, userId: string, role: 'owner' | 'member') =>
-    apiFetch<TeamMember>(`/api/v1/teams/${teamId}/members/${userId}`, { method: 'PUT', body: { role } }),
-  removeTeamMember: (teamId: string, userId: string) =>
-    apiFetch<void>(`/api/v1/teams/${teamId}/members/${userId}`, { method: 'DELETE', responseType: 'void' }),
+    apiFetch<Page<User>>(`/api/v1/teams/${teamId}/members`),
+  putTeamMember: (teamId: string, userId: string, version: number) =>
+    apiFetch<Team>(`/api/v1/teams/${teamId}/members/${userId}`, { method: 'PUT', version }),
+  removeTeamMember: (teamId: string, userId: string, version: number) =>
+    apiFetch<Team>(`/api/v1/teams/${teamId}/members/${userId}`, { method: 'DELETE', version }),
 
   listServiceAccounts: (cursor?: string) =>
     apiFetch<Page<ServiceAccount>>(`/api/v1/service-accounts${buildQuery({ cursor })}`),
