@@ -1,7 +1,11 @@
 import base64
 import concurrent.futures
+import hashlib
+import http.client
 import os
+import pathlib
 import sqlite3
+import time
 
 
 class RepositoryTests(object):
@@ -118,6 +122,79 @@ class RepositoryTests(object):
         self.git("commit", "-m", "after restart", cwd=after)
         self.git("push", "origin", "HEAD:main", cwd=after)
         self.assertIn("after restart", self.git("log", "--format=%s", "origin/main", cwd=after).stdout)
+
+    def test_14_git_streaming_transport(self):
+        project = self.new_project()
+        _, repo, _ = self.request(
+            "POST", "/api/v1/projects/" + project["id"] + "/repositories", self.alice_token,
+            {"slug": "streaming", "name": "Streaming"}, expected=201)
+        work = self.root / "streaming-source"
+        self.git("clone", self.git_url(repo["id"], self.alice_token), str(work))
+        payload = os.urandom(8 * 1024 * 1024)
+        (work / "binary.dat").write_bytes(payload)
+        self.git("add", ".", cwd=work)
+        self.git("commit", "-m", "streamed binary", cwd=work)
+        # Exceeds Git's postBuffer and Drogon's in-memory body threshold.
+        self.git("-c", "http.postBuffer=65536", "push", "origin", "HEAD:main", cwd=work)
+        oid = self.git("rev-parse", "HEAD", cwd=work).stdout.strip()
+        for protocol in (0, 2):
+            clone = self.root / ("streaming-clone-v" + str(protocol))
+            self.git("-c", "protocol.version=" + str(protocol), "clone",
+                     self.git_url(repo["id"], self.alice_token), str(clone))
+            self.assertEqual(hashlib.sha256((clone / "binary.dat").read_bytes()).digest(),
+                             hashlib.sha256(payload).digest())
+
+        route = "/git/" + repo["id"] + ".git/git-upload-pack"
+        authorization = "Basic " + base64.b64encode(("hub:" + self.alice_token).encode()).decode()
+        want = ("want " + oid + "\n").encode()
+        packet = ("%04x" % (len(want) + 4)).encode() + want + b"00000009done\n"
+        headers = {"Authorization": authorization, "Content-Type": "application/x-git-upload-pack-request"}
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        try:
+            connection.request("POST", route, packet, headers)
+            response = connection.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader("Content-Type"), "application/x-git-upload-pack-result")
+            self.assertIsNotNone(response.getheader("X-Request-Id"))
+            self.assertIn("no-cache", response.getheader("Cache-Control"))
+            self.assertIsNone(response.getheader("Transfer-Encoding"))
+            expected_length = int(response.getheader("Content-Length"))
+            self.assertEqual(response.read(12), b"0008NAK\nPACK")
+            received = 12
+            while True:
+                chunk = response.read(4096)
+                if not chunk:
+                    break
+                received += len(chunk)
+            self.assertEqual(received, expected_length)
+            self.assertGreater(received, len(payload))
+            # An incomplete/slow client must not tie up a Git worker or leak the spool.
+            fd_dir = pathlib.Path("/proc") / str(self.process.pid) / "fd"
+            baseline_fds = len(list(fd_dir.iterdir())) if fd_dir.exists() else None
+            for _ in range(3):
+                aborted = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+                try:
+                    aborted.request("POST", route, packet, headers)
+                    partial = aborted.getresponse()
+                    self.assertEqual(partial.status, 200)
+                    self.assertEqual(len(partial.read(128)), 128)
+                    self.request("GET", "/health/live")
+                    partial.close()
+                finally:
+                    aborted.close()
+            if baseline_fds is not None:
+                deadline = time.monotonic() + 5
+                while len(list(fd_dir.iterdir())) > baseline_fds and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertLessEqual(len(list(fd_dir.iterdir())), baseline_fds)
+            # The original keep-alive connection remains correctly framed for its next response.
+            connection.request("GET", "/git/" + repo["id"] + ".git/info/refs?service=git-upload-pack")
+            challenge = connection.getresponse()
+            self.assertEqual(challenge.status, 401)
+            self.assertEqual(challenge.getheader("WWW-Authenticate"), 'Basic realm="hub"')
+            challenge.read()
+        finally:
+            connection.close()
 
     def test_14_concurrent_git_push(self):
         (self.root / "home").mkdir(exist_ok=True)

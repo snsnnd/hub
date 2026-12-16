@@ -30,16 +30,26 @@ std::string Lower(std::string value) {
     return value;
 }
 
-GitHttpResponse ParseCgi(std::string output) {
-    auto separator = output.find("\r\n\r\n");
+} // namespace
+
+GitHttpResponse git_detail::ParseGitHttpResponse(std::shared_ptr<std::FILE> output, std::size_t size) {
+    constexpr std::size_t max_header = 64 * 1024;
+    if (!output || std::fflush(output.get()) != 0 || std::fseek(output.get(), 0, SEEK_SET) != 0) {
+        GitUnavailable();
+    }
+    std::string prefix(std::min(size, max_header + 4), '\0');
+    if (std::fread(prefix.data(), 1, prefix.size(), output.get()) != prefix.size()) GitUnavailable();
+    auto separator = prefix.find("\r\n\r\n");
     std::size_t width = 4;
-    if (separator == std::string::npos) {
-        separator = output.find("\n\n");
+    const auto lf_separator = prefix.find("\n\n");
+    if (lf_separator != std::string::npos &&
+        (separator == std::string::npos || lf_separator < separator)) {
+        separator = lf_separator;
         width = 2;
     }
-    if (separator == std::string::npos || separator > 64 * 1024) GitUnavailable();
+    if (separator == std::string::npos || separator > max_header) GitUnavailable();
     GitHttpResponse response;
-    std::string_view headers(output.data(), separator);
+    std::string_view headers(prefix.data(), separator);
     for (std::size_t start = 0; start <= headers.size();) {
         const auto end = headers.find('\n', start);
         std::string line(headers.substr(start, end == std::string_view::npos ? headers.size() - start : end - start));
@@ -63,11 +73,19 @@ GitHttpResponse ParseCgi(std::string output) {
         if (end == std::string_view::npos) break;
         start = end + 1;
     }
-    response.body.assign(output.data() + separator + width, output.size() - separator - width);
+    const auto body_offset = separator + width;
+    if (std::fseek(output.get(), static_cast<long>(body_offset), SEEK_SET) != 0) GitUnavailable();
+    response.body_size = size - body_offset;
+    response.read_body = [output = std::move(output)](char* buffer, std::size_t length) mutable -> std::size_t {
+        if (!buffer) {
+            output.reset();
+            return 0;
+        }
+        if (!output) return 0;
+        return std::fread(buffer, 1, std::min<std::size_t>(length, 64 * 1024), output.get());
+    };
     return response;
 }
-
-} // namespace
 
 GitHttpResponse GitService::Serve(const Repository& repository, const std::string& actor_id,
                                   const std::string& token_digest, bool write,
@@ -110,9 +128,20 @@ GitHttpResponse GitService::Serve(const Repository& repository, const std::strin
     };
     if (request.git_protocol == "version=2") environment["HTTP_GIT_PROTOCOL"] = request.git_protocol;
     try {
-        const auto result = platform::RunProcess({{"git", "http-backend"}, std::move(environment),
-                                                  request.body, kGitOutputLimit,
-                                                  write ? std::chrono::minutes(5) : std::chrono::minutes(2)});
+        // Spool before publishing headers: timeout/limit failures and push reconciliation must
+        // still be able to fail the HTTP request. No pack-sized stdout string is retained.
+        auto* file = std::tmpfile();
+        if (!file) GitUnavailable();
+        auto output = std::shared_ptr<std::FILE>(file, std::fclose);
+        std::size_t output_size{};
+        platform::ProcessOptions options{{"git", "http-backend"}, std::move(environment),
+                                         request.body, kGitOutputLimit,
+                                         write ? std::chrono::minutes(5) : std::chrono::minutes(2)};
+        options.output_consumer = [&](std::string_view chunk) {
+            if (std::fwrite(chunk.data(), 1, chunk.size(), output.get()) != chunk.size()) GitUnavailable();
+            output_size += chunk.size();
+        };
+        platform::RunProcess(options);
         bool refs_changed{};
         if (write) {
             Reconcile(operation_id);
@@ -126,8 +155,7 @@ GitHttpResponse GitService::Serve(const Repository& repository, const std::strin
                 }
             }
         }
-        if (result.output.empty()) GitUnavailable();
-        auto response = ParseCgi(result.output);
+        auto response = git_detail::ParseGitHttpResponse(std::move(output), output_size);
         response.refs_changed = refs_changed;
         return response;
     } catch (...) {

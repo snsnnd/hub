@@ -81,6 +81,7 @@ void TestObservability();
 void TestApplication();
 void TestAccountManagement();
 void TestTeamsAndRoles();
+void TestGitHttpStreaming();
 void TestRepositoryLifecycle();
 void TestRepositoryRefWrites();
 void TestRepositoryLifecycleManagement();

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 #include <string_view>
@@ -20,6 +21,10 @@ struct ProcessOptions {
     std::filesystem::path working_directory;
     // Optional shared cancellation flag; must outlive RunProcess. Cancellation throws PROCESS_CANCELED.
     const std::atomic<bool>* cancellation{};
+    // Optional synchronous stdout sink, called on the stdout reader thread with borrowed chunks.
+    // When set, ProcessResult::output stays empty. The combined stdout/stderr limit still applies.
+    // Must not block indefinitely; exceptions terminate the process tree with PROCESS_UNAVAILABLE.
+    std::function<void(std::string_view)> output_consumer{};
 };
 
 struct ProcessResult {

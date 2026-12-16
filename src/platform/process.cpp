@@ -83,6 +83,12 @@ struct ScopeExit {
     ~ScopeExit() { cleanup(); }
 };
 
+void ConsumeOutput(const ProcessOptions& options, std::string& destination,
+                   std::string_view chunk, bool stdout_stream) {
+    if (stdout_stream && options.output_consumer) options.output_consumer(chunk);
+    else destination.append(chunk);
+}
+
 bool Canceled(const ProcessOptions& options) {
     return options.cancellation && options.cancellation->load();
 }
@@ -185,7 +191,7 @@ ProcessResult RunPosix(const ProcessOptions& options) {
 
     static std::once_flag signal_once;
     std::call_once(signal_once, [] { std::signal(SIGPIPE, SIG_IGN); });
-    const auto read_stream = [&](int descriptor, std::string& destination) {
+    const auto read_stream = [&](int descriptor, std::string& destination, bool stdout_stream) {
         try {
             char buffer[16384];
             for (;;) {
@@ -194,7 +200,8 @@ ProcessResult RunPosix(const ProcessOptions& options) {
                     const auto size = static_cast<std::size_t>(count);
                     const auto previous = output_size.fetch_add(size);
                     if (previous < options.max_output) {
-                        destination.append(buffer, std::min(size, options.max_output - previous));
+                        ConsumeOutput(options, destination,
+                                      {buffer, std::min(size, options.max_output - previous)}, stdout_stream);
                     }
                     if (size > options.max_output - std::min(previous, options.max_output)) {
                         if (!exceeded.exchange(true)) kill(-process, SIGKILL);
@@ -219,8 +226,8 @@ ProcessResult RunPosix(const ProcessOptions& options) {
         }
         close(input_pipe[1]); input_pipe[1] = -1;
     });
-    output_reader = std::jthread(read_stream, output_pipe[0], std::ref(result.output));
-    error_reader = std::jthread(read_stream, error_pipe[0], std::ref(result.error));
+    output_reader = std::jthread(read_stream, output_pipe[0], std::ref(result.output), true);
+    error_reader = std::jthread(read_stream, error_pipe[0], std::ref(result.error), false);
 
     bool timed_out{}, canceled{}, wait_failed{};
     const auto deadline = std::chrono::steady_clock::now() + options.timeout;
@@ -405,14 +412,17 @@ ProcessResult RunWindows(const ProcessOptions& options) {
         ProcessFailure("PROCESS_UNAVAILABLE", "Unable to contain child process in job");
     }
 
-    const auto read_stream = [&](HANDLE handle, std::string& destination) {
+    const auto read_stream = [&](HANDLE handle, std::string& destination, bool stdout_stream) {
         try {
             char buffer[16384];
             DWORD count{};
             while (ReadFile(handle, buffer, sizeof(buffer), &count, nullptr) && count > 0) {
                 const auto size = static_cast<std::size_t>(count);
                 const auto previous = output_size.fetch_add(size);
-                if (previous < options.max_output) destination.append(buffer, std::min(size, options.max_output - previous));
+                if (previous < options.max_output) {
+                    ConsumeOutput(options, destination,
+                                  {buffer, std::min(size, options.max_output - previous)}, stdout_stream);
+                }
                 if (size > options.max_output - std::min(previous, options.max_output)) {
                     if (!exceeded.exchange(true)) TerminateJobObject(job, 1);
                 }
@@ -432,8 +442,8 @@ ProcessResult RunWindows(const ProcessOptions& options) {
         }
         CloseHandleIf(input_write); input_write = nullptr;
     });
-    output_reader = std::jthread(read_stream, output_read, std::ref(result.output));
-    error_reader = std::jthread(read_stream, error_read, std::ref(result.error));
+    output_reader = std::jthread(read_stream, output_read, std::ref(result.output), true);
+    error_reader = std::jthread(read_stream, error_read, std::ref(result.error), false);
     bool timed_out{}, canceled{}, wait_failed{};
     const auto deadline = std::chrono::steady_clock::now() + options.timeout;
     for (;;) {

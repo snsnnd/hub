@@ -1,9 +1,101 @@
 #include "core_test_support.hpp"
+#include "repository/git.hpp"
+#include "repository/git_detail.hpp"
+
+#include <array>
+#include <cstdio>
+#include <type_traits>
 
 #include <fstream>
 #include <iostream>
 
 namespace hub::tests {
+
+void TestGitHttpStreaming() {
+    static_assert(std::is_same_v<decltype(hub::repository::GitHttpRequest::body), std::string_view>);
+    std::string request_bytes("borrowed\0body", 13);
+    hub::repository::GitHttpRequest request;
+    request.body = request_bytes;
+    const auto copied_request = request;
+    Check(copied_request.body.data() == request_bytes.data(), "Git request copy did not borrow input");
+
+    const auto spool = [](std::string_view bytes) {
+        auto* raw = std::tmpfile();
+        Check(raw != nullptr, "Could not create test spool");
+        auto file = std::shared_ptr<std::FILE>(raw, std::fclose);
+        Check(std::fwrite(bytes.data(), 1, bytes.size(), file.get()) == bytes.size(), "Could not write test spool");
+        return file;
+    };
+    const auto parse = [&](std::string_view bytes) {
+        return hub::repository::git_detail::ParseGitHttpResponse(spool(bytes), bytes.size());
+    };
+    ExpectError(503, "GIT_UNAVAILABLE", [&] {
+        hub::repository::git_detail::ParseGitHttpResponse({}, 0);
+    });
+    const std::string body("PACK\0\r\n\xff", 8);
+    for (const auto* newline : {"\r\n", "\n"}) {
+        const std::string nl = newline;
+        const auto headers = "Status: 403 Forbidden" + nl + "Content-Type: application/x-git-upload-pack-result" + nl +
+            "Cache-Control: no-cache" + nl + "Content-Length: 9999" + nl + "Transfer-Encoding: chunked" + nl +
+            "Connection: close" + nl + nl;
+        auto response = parse(headers + body);
+        Check(response.status == 403 && response.body_size == body.size(), "CGI status or length changed");
+        Check(response.headers == std::vector<std::pair<std::string, std::string>>{
+                  {"Content-Type", "application/x-git-upload-pack-result"}, {"Cache-Control", "no-cache"}},
+              "CGI headers or framing filter changed");
+        char buffer[3];
+        std::string received;
+        while (const auto size = response.read_body(buffer, sizeof(buffer))) received.append(buffer, size);
+        Check(received == body, "File-backed binary body changed");
+        response.read_body(nullptr, 0);
+        response.read_body(nullptr, 0);
+        Check(response.read_body(buffer, sizeof(buffer)) == 0, "Closed stream remained readable");
+    }
+    for (const auto& invalid : {std::string{}, std::string("Content-Type: text/plain\r\n"),
+            std::string("Bad Header: x\r\n\r\n"), std::string("X: bad\rvalue\n\n"),
+            std::string("Status: nope\n\n"), "X: " + std::string(65534, 'x') + "\r\n\r\n"}) {
+        ExpectError(503, "GIT_UNAVAILABLE", [&] { parse(invalid); });
+    }
+    const auto boundary = "X: " + std::string(65533, 'x') + "\r\n\r\n";
+    Check(parse(boundary).body_size == 0, "CGI header limit boundary rejected");
+    Check(parse("Content-Type: text/plain\n\n").body_size == 0, "Empty CGI body rejected");
+    Check(parse("Content-Type: text/plain\n\nPACK\r\n\r\n").body_size == 8,
+          "Binary body delimiter was mistaken for the CGI header terminator");
+
+    const std::string headers = "Content-Type: application/octet-stream\r\n\r\n";
+    auto file = spool(headers);
+    std::weak_ptr<std::FILE> lifetime = file;
+    std::array<char, 8192> block{};
+    for (std::size_t index = 0; index < block.size(); ++index) block[index] = static_cast<char>(index % 251);
+    constexpr std::size_t blocks = 1024;
+    for (std::size_t index = 0; index < blocks; ++index) {
+        Check(std::fwrite(block.data(), 1, block.size(), file.get()) == block.size(), "Large spool write failed");
+    }
+    std::function<std::size_t(char*, std::size_t)> reader;
+    {
+        auto response = hub::repository::git_detail::ParseGitHttpResponse(
+            std::move(file), headers.size() + blocks * block.size());
+        Check(response.body_size == blocks * block.size(), "Large response size changed");
+        reader = response.read_body;
+        // Drogon copies the callback into its connection; releasing another copy must not close it.
+        response.read_body(nullptr, 0);
+    }
+    Check(!lifetime.expired(), "Response destruction closed an active stream copy");
+    std::array<char, 8192> received{};
+    for (std::size_t index = 0; index < blocks; ++index) {
+        Check(reader(received.data(), received.size()) == received.size() && received == block,
+              "Large response was truncated or corrupted");
+    }
+    Check(reader(received.data(), received.size()) == 0, "Large stream did not end");
+    reader(nullptr, 0);
+    Check(lifetime.expired(), "Completed stream leaked its temporary file");
+    {
+        auto unsent_file = spool(headers);
+        lifetime = unsent_file;
+        auto unsent = hub::repository::git_detail::ParseGitHttpResponse(std::move(unsent_file), headers.size());
+    }
+    Check(lifetime.expired(), "Unsent response leaked its temporary file");
+}
 
 void TestRepositoryLifecycle() {
     TempDirectory temp;

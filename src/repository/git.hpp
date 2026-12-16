@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -26,7 +27,8 @@ struct GitHttpRequest {
     std::string content_type;
     std::string git_protocol;
     std::string remote_address;
-    std::string body;
+    // Borrowed until the synchronous Serve/ServeGit call returns (including process I/O joins).
+    std::string_view body;
     std::filesystem::path hook_executable;
     std::string request_id;
 };
@@ -34,7 +36,10 @@ struct GitHttpRequest {
 struct GitHttpResponse {
     int status{200};
     std::vector<std::pair<std::string, std::string>> headers;
-    std::string body;
+    // File-backed, single-consumer pull stream. A null buffer releases this callback's
+    // shared file reference; destruction also releases it, including for unsent responses.
+    std::function<std::size_t(char*, std::size_t)> read_body;
+    std::size_t body_size{};
     bool refs_changed{};
 };
 

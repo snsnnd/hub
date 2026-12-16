@@ -133,7 +133,7 @@ drogon::HttpResponsePtr DispatchGit(Application& application,
     git_request.content_type = request->getHeader("content-type");
     git_request.git_protocol = request->getHeader("git-protocol");
     git_request.remote_address = request->peerAddr().toIp();
-    git_request.body = std::string(request->body());
+    git_request.body = request->body();
     git_request.request_id = request_id;
     repository::GitHttpResponse result;
     try {
@@ -142,7 +142,7 @@ drogon::HttpResponsePtr DispatchGit(Application& application,
         if (error.status() == 401) return BasicChallenge(request_id);
         throw;
     }
-    auto response = drogon::HttpResponse::newHttpResponse();
+    auto response = drogon::HttpResponse::newStreamResponse(result.read_body);
     response->setStatusCode(static_cast<drogon::HttpStatusCode>(result.status));
     std::string content_type = "application/octet-stream";
     for (auto& [name, value] : result.headers) {
@@ -153,7 +153,8 @@ drogon::HttpResponsePtr DispatchGit(Application& application,
         response->addHeader(name, value);
     }
     response->setContentTypeString(content_type);
-    response->setBody(std::move(result.body));
+    // Use our measured length, never the backend's untrusted framing headers.
+    response->addHeader("Content-Length", std::to_string(result.body_size));
     response->addHeader("X-Request-Id", request_id);
     return response;
 }

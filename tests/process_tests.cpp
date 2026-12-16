@@ -17,6 +17,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <fcntl.h>
+#include <io.h>
 #else
 #include <cerrno>
 #include <csignal>
@@ -65,6 +67,28 @@ int Helper(int argc, char** argv) {
         std::cerr << (value ? value : "missing");
         return 7;
     }
+    if (mode == "stream") {
+#ifdef _WIN32
+        _setmode(_fileno(stdin), _O_BINARY);
+        _setmode(_fileno(stdout), _O_BINARY);
+#endif
+        char buffer[16384];
+        while (std::cin.read(buffer, sizeof(buffer)) || std::cin.gcount() > 0) {
+            std::cout.write(buffer, std::cin.gcount());
+        }
+        std::cerr << "stream stderr";
+        return 0;
+    }
+    if (mode == "stream-gated") {
+        std::cout << "first" << std::flush;
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (!fs::exists(fs::u8path(argv[3])) && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(5ms);
+        }
+        if (!fs::exists(fs::u8path(argv[3]))) return 93;
+        std::cout << "second";
+        return 0;
+    }
     if (mode == "cwd") {
         std::cout << Utf8(fs::current_path());
         return 0;
@@ -108,7 +132,7 @@ int Helper(int argc, char** argv) {
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (!fs::exists(marker) && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(5ms);
     if (mode == "tree-exit") return 0;
-    if (mode == "tree-flood") {
+    if (mode == "tree-flood" || mode == "tree-sink-error") {
         for (;;) std::cout << std::string(8192, 'x') << std::flush;
     }
     std::this_thread::sleep_for(60s);
@@ -165,11 +189,47 @@ void TestProcesses(const fs::path& self, const fs::path& temp) {
     options.cancellation = nullptr;
     ExpectProcessError(options, "PROCESS_UNAVAILABLE");
 
-    for (const auto* mode : {"tree-exit", "tree-wait", "tree-cancel", "tree-flood"}) {
+    options = {};
+    options.arguments = {Utf8(self), "--helper", "stream"};
+    const std::string binary = std::string(2 * 1024 * 1024, 'x') + std::string("\0\r\n\xff", 4);
+    options.input = binary;
+    options.max_output = binary.size() + std::string("stream stderr").size();
+    std::size_t received{}, calls{};
+    options.output_consumer = [&](std::string_view chunk) {
+        Check(chunk.size() <= 16384, "Stdout chunk was not bounded");
+        Check(chunk == std::string_view(binary).substr(received, chunk.size()), "Streamed binary changed");
+        received += chunk.size();
+        ++calls;
+    };
+    result = hub::platform::RunProcess(options);
+    Check(result.exit_code == 0 && result.output.empty() && result.error == "stream stderr",
+          "Stream sink retained stdout or changed stderr");
+    Check(received == binary.size() && calls > 1, "Stdout did not arrive in chunks");
+    received = 0;
+    --options.max_output;
+    ExpectProcessError(options, "PROCESS_OUTPUT_LIMIT");
+    Check(received <= options.max_output, "Stream sink bypassed combined output limit");
+
+    options = {};
+    const auto gate = temp / "stream-gate";
+    options.arguments = {Utf8(self), "--helper", "stream-gated", Utf8(gate)};
+    std::string streamed;
+    options.output_consumer = [&](std::string_view chunk) {
+        streamed.append(chunk);
+        std::ofstream(gate) << "continue";
+    };
+    result = hub::platform::RunProcess(options);
+    Check(result.exit_code == 0 && streamed == "firstsecond" && result.output.empty(),
+          "Sink was not invoked before child exit");
+
+    for (const auto* mode : {"tree-exit", "tree-wait", "tree-cancel", "tree-flood", "tree-sink-error"}) {
         const auto marker = temp / mode;
         options.arguments = {Utf8(self), "--helper", mode, Utf8(marker)};
         options.timeout = std::string(mode) == "tree-wait" ? 1500ms : 10s;
         options.max_output = 1024;
+        options.output_consumer = [mode](std::string_view) {
+            if (std::string_view(mode) == "tree-sink-error") throw std::runtime_error("sink failed");
+        };
         // Exercise a blocked stdin writer as well as inherited stdout/stderr readers.
         const std::string input(2 * 1024 * 1024, 'i');
         options.input = input;
@@ -184,7 +244,8 @@ void TestProcesses(const fs::path& self, const fs::path& temp) {
             Check(hub::platform::RunProcess(options).exit_code == 0, "Parent exit failed");
         } else {
             ExpectProcessError(options, std::string(mode) == "tree-wait" ? "PROCESS_TIMEOUT" :
-                                        std::string(mode) == "tree-cancel" ? "PROCESS_CANCELED" : "PROCESS_OUTPUT_LIMIT");
+                                        std::string(mode) == "tree-cancel" ? "PROCESS_CANCELED" :
+                                        std::string(mode) == "tree-sink-error" ? "PROCESS_UNAVAILABLE" : "PROCESS_OUTPUT_LIMIT");
         }
         canceler.request_stop();
         canceler.join();
@@ -208,7 +269,7 @@ int main(int argc, char** argv) {
         TestPaths();
         TestProcesses(fs::absolute(fs::u8path(argv[0])), temp);
         fs::remove_all(temp);
-        std::cout << "PASS: portable paths, process arguments, environment, cwd, cancellation and tree cleanup\n";
+        std::cout << "PASS: portable paths, process arguments, environment, cwd, streaming, cancellation and tree cleanup\n";
         return 0;
     } catch (const std::exception& error) {
         std::error_code ignored;

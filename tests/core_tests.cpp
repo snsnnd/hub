@@ -17,6 +17,7 @@ int main() {
         run("TestApplication", TestApplication);
         run("TestAccountManagement", TestAccountManagement);
         run("TestTeamsAndRoles", TestTeamsAndRoles);
+        run("TestGitHttpStreaming", TestGitHttpStreaming);
         run("TestRepositoryLifecycle", TestRepositoryLifecycle);
         run("TestRepositoryRefWrites", TestRepositoryRefWrites);
         run("TestGitOperationRecovery", TestGitOperationRecovery);
