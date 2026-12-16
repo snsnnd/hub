@@ -314,13 +314,19 @@
         "tags": [
           "Identity"
         ],
-        "description": "Administrator only. Includes soft-deleted users.",
+        "description": "Administrator only. Soft-deleted users are excluded unless include_deleted=true.",
         "parameters": [
           {
             "$ref": "#/components/parameters/Limit"
           },
           {
             "$ref": "#/components/parameters/UuidCursor"
+          },
+          {
+            "$ref": "#/components/parameters/SearchQuery"
+          },
+          {
+            "$ref": "#/components/parameters/IncludeDeleted"
           }
         ],
         "responses": {
@@ -3970,6 +3976,23 @@
           "minimum": 1,
           "maximum": 200,
           "default": 50
+        }
+      },
+      "SearchQuery": {
+        "name": "q",
+        "in": "query",
+        "description": "Case-insensitive name, slug, description, username, or id search as supported by the resource.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "IncludeDeleted": {
+        "name": "include_deleted",
+        "in": "query",
+        "description": "Include soft-deleted users in administrator listings.",
+        "schema": {
+          "type": "boolean",
+          "default": false
         }
       },
       "UuidCursor": {

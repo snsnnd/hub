@@ -66,7 +66,7 @@ if (path == "/api/v1/projects" && method == drogon::Post) {
 }
 if (path == "/api/v1/projects" && method == drogon::Get) {
     const auto token = Token(request);
-    const int limit = Limit(request);
+    const int limit = Limit(request, {"q"});
     std::optional<std::string> cursor;
     const auto& parameters = request->getParameters();
     if (const auto iterator = parameters.find("cursor"); iterator != parameters.end()) {

@@ -45,7 +45,8 @@ CommitCommand ParseCommitCommand(const Json::Value& body);
 std::string Token(const drogon::HttpRequestPtr& request);
 std::int64_t Version(const drogon::HttpRequestPtr& request);
 bool IsUuid(std::string_view id);
-int Limit(const drogon::HttpRequestPtr& request);
+int Limit(const drogon::HttpRequestPtr& request,
+          std::initializer_list<std::string_view> extra_allowed = {});
 std::optional<std::string> Cursor(const drogon::HttpRequestPtr& request);
 std::map<std::string, std::string> QueryParams(
     const drogon::HttpRequestPtr& request,

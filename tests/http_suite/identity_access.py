@@ -104,6 +104,13 @@ class IdentityAccessTests(object):
         _, deleted, _ = self.request("GET", route, self.admin_token)
         self.assertTrue(deleted["deleted"])
         self.assertFalse(deleted["active"])
+        _, visible_deleted, _ = self.request(
+            "GET", "/api/v1/users?q=lifecycle_renamed&include_deleted=true", self.admin_token)
+        self.assertEqual([item["id"] for item in visible_deleted["items"]], [user["id"]])
+        _, hidden_deleted, _ = self.request(
+            "GET", "/api/v1/users?q=lifecycle_renamed", self.admin_token)
+        self.assertEqual(hidden_deleted["items"], [])
+        self.request("GET", "/api/v1/users?include_deleted=invalid", self.admin_token, expected=400)
         self.request("POST", "/api/v1/auth/login",
                      body={"username": "lifecycle_renamed", "password": final_password}, expected=401)
 

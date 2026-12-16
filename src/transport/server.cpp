@@ -275,10 +275,12 @@ bool IsUuid(std::string_view id) {
     return true;
 }
 
-int Limit(const drogon::HttpRequestPtr& request) {
+int Limit(const drogon::HttpRequestPtr& request,
+          std::initializer_list<std::string_view> extra_allowed) {
     const auto& parameters = request->getParameters();
     for (const auto& [name, value] : parameters) {
-        if (name != "limit" && name != "cursor") {
+        if (name != "limit" && name != "cursor" &&
+            std::find(extra_allowed.begin(), extra_allowed.end(), name) == extra_allowed.end()) {
             Invalid("Unknown query parameter: " + name);
         }
     }
