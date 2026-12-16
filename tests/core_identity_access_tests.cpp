@@ -32,6 +32,10 @@ void TestAccountManagement() {
     ExpectError(401, "UNAUTHENTICATED", [&] { app.Authenticate(session); });
     ExpectError(401, "UNAUTHENTICATED", [&] { app.Login("alice-renamed", "test-alice-password"); });
     session = app.Login("alice-renamed", "replacement-password").access_token;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        ExpectError(401, "UNAUTHENTICATED", [&] { app.Login("rate-limited", "wrong-password"); });
+    }
+    ExpectError(429, "AUTH_RATE_LIMITED", [&] { app.Login("rate-limited", "wrong-password"); });
     app.ChangePassword(session, "replacement-password", "self-changed-password");
     ExpectError(401, "UNAUTHENTICATED", [&] { app.Authenticate(session); });
     Check(app.GetUser(admin_token, alice.id).version == 4, "Self password change did not advance version");

@@ -2,12 +2,50 @@
 #include "platform/observability.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <mutex>
+#include <unordered_map>
 
 namespace hub {
 
 using namespace app_detail;
 
 namespace {
+
+struct LoginFailures {
+    std::int64_t window_started{};
+    int count{};
+};
+std::mutex login_failures_mutex;
+std::unordered_map<std::string, LoginFailures> login_failures;
+constexpr std::int64_t kLoginWindowMs = 60 * 1000;
+constexpr int kLoginFailureLimit = 5;
+
+bool LoginRateLimited(const std::string& username, std::int64_t now) {
+    std::lock_guard lock(login_failures_mutex);
+    const auto it = login_failures.find(username);
+    if (it == login_failures.end()) return false;
+    if (now - it->second.window_started >= kLoginWindowMs) {
+        login_failures.erase(it);
+        return false;
+    }
+    return it->second.count >= kLoginFailureLimit;
+}
+
+void RecordLoginFailure(const std::string& username, std::int64_t now) {
+    std::lock_guard lock(login_failures_mutex);
+    auto& failure = login_failures[username];
+    if (now - failure.window_started >= kLoginWindowMs) {
+        failure.window_started = now;
+        failure.count = 0;
+    }
+    ++failure.count;
+}
+
+void ClearLoginFailures(const std::string& username) {
+    std::lock_guard lock(login_failures_mutex);
+    login_failures.erase(username);
+}
 
 void ValidateUsername(std::string_view name) {
     if (name.size() < 3 || name.size() > 64) Invalid("Username must be 3 to 64 ASCII characters");
@@ -119,10 +157,15 @@ LoginResponse Application::Login(const std::string& username, const std::string&
     if (username.empty() || username.size() > 64 || password.empty() || password.size() > 1024) {
         Invalid("Invalid login input");
     }
+    const auto now = platform::NowMs();
+    if (LoginRateLimited(username, now)) {
+        throw ApiError(429, "AUTH_RATE_LIMITED", "Too many failed login attempts; try again later");
+    }
     const auto credentials = impl_->identities.FindCredentials(username);
     const auto& hash = credentials ? credentials->password_hash : impl_->dummy_hash;
     const bool valid = platform::VerifyPassword(password, hash);
     if (!credentials || !credentials->active || !valid) {
+        RecordLoginFailure(username, now);
         try {
             impl_->database.AppendAudit({0, platform::NewId(), platform::CurrentRequestContext().request_id,
                 "", "Login", "denied", "session", platform::NowMs()});
@@ -144,6 +187,7 @@ LoginResponse Application::Login(const std::string& username, const std::string&
             response.user.id, "Login", "success", "session", platform::NowMs()});
     });
     platform::CurrentRequestContext().actor_id = response.user.id;
+    ClearLoginFailures(username);
     return response;
 }
 

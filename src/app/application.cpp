@@ -151,14 +151,10 @@ Application::~Application() = default;
 
 Readiness Application::Ready() {
     Readiness result;
-    try {
-        result.database = impl_->database.Ping();
-        result.fts5 = impl_->database.Fts5Available();
-        result.initialized = impl_->identities.HasAdmin();
-        result.git = impl_->git.Available();
-    } catch (const ApiError&) {
-        result.database = false;
-    }
+    try { result.database = impl_->database.Ping(); } catch (const ApiError&) { result.database = false; }
+    try { result.fts5 = impl_->database.Fts5Available(); } catch (const ApiError&) { result.fts5 = false; }
+    try { result.initialized = impl_->identities.HasAdmin(); } catch (const ApiError&) { result.initialized = false; }
+    try { result.git = impl_->git.Available(); } catch (const ApiError&) { result.git = false; }
     return result;
 }
 

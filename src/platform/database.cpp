@@ -759,14 +759,17 @@ bool Database::Ping() {
 
 bool Database::Fts5Available() {
     return WithConnection([&](sqlite3*) {
+        if (fts5_checked_) return fts5_available_;
+        fts5_checked_ = true;
         try {
             Execute("CREATE VIRTUAL TABLE temp.hub_fts_probe USING fts5(content, tokenize='trigram')");
             Execute("DROP TABLE temp.hub_fts_probe");
-            return true;
+            fts5_available_ = true;
         } catch (const ApiError&) {
             sqlite3_exec(database_, "DROP TABLE IF EXISTS temp.hub_fts_probe", nullptr, nullptr, nullptr);
-            return false;
+            fts5_available_ = false;
         }
+        return fts5_available_;
     });
 }
 

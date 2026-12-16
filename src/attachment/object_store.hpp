@@ -26,6 +26,8 @@ public:
     std::filesystem::path Stage(std::string_view content);
     // 同卷原子 rename；失败时清理临时文件并抛 503。
     void Publish(const std::filesystem::path& staged, const std::string& key);
+    // 复制到正式对象但保留分片暂存文件，便于数据库事务失败后重试。
+    void PublishCopy(const std::filesystem::path& staged, const std::string& key);
     // 分片断点续传暂存接口（写入 .tmp/upload-<id>.part）。
     std::filesystem::path UploadTempPath(const std::string& upload_id) const;
     void CreateUploadTemp(const std::string& upload_id);

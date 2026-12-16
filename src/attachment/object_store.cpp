@@ -177,15 +177,28 @@ void ObjectStore::Publish(const std::filesystem::path& staged, const std::string
     const auto target = PathFor(key);
     std::error_code error;
     std::filesystem::create_directories(target.parent_path(), error);
-    if (!error) {
-        std::filesystem::rename(staged, target, error);
-    }
+    if (!error) std::filesystem::rename(staged, target, error);
     if (error) {
         std::error_code ignored;
         std::filesystem::remove(staged, ignored);
         StorageFailure("无法发布附件对象");
     }
 }
+
+void ObjectStore::PublishCopy(const std::filesystem::path& staged, const std::string& key) {
+    const auto target = PathFor(key);
+    std::error_code error;
+    std::filesystem::create_directories(target.parent_path(), error);
+    if (!error) {
+        std::filesystem::copy_file(staged, target, std::filesystem::copy_options::none, error);
+    }
+    if (error) {
+        std::error_code ignored;
+        std::filesystem::remove(target, ignored);
+        StorageFailure("无法发布附件对象");
+    }
+}
+
 
 void ObjectStore::Remove(const std::string& key) {
     if (!ValidKey(key)) return;

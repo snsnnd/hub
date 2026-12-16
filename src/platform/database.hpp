@@ -60,6 +60,8 @@ private:
 
     sqlite3* database_{};
     std::recursive_mutex mutex_;
+    bool fts5_checked_{};
+    bool fts5_available_{};
 };
 
 }
