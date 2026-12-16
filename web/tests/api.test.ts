@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { adminApi, attachmentsApi, deploymentsApi, environmentsApi } from '../src/api/endpoints';
+import { adminApi, attachmentsApi, deploymentsApi, environmentsApi, projectsApi, reposApi } from '../src/api/endpoints';
 import { apiFetch, setToken, setUnauthorizedHandler, uploadWithProgress } from '../src/api/client';
 
 const store = new Map<string, string>();
@@ -64,6 +64,22 @@ describe('versioned mutation contracts', () => {
     vi.mocked(fetch).mockResolvedValueOnce(json({ error: { code: 'UNAUTHENTICATED', message: 'Expired' } }, 401));
     await expect(apiFetch('/api/v1/me')).rejects.toMatchObject({ status: 401, code: 'UNAUTHENTICATED' });
     expect(unauthorized).toHaveBeenCalledOnce();
+  });
+});
+
+describe('cursor pagination requests', () => {
+  it('passes the project cursor and server-side search query', async () => {
+    await projectsApi.list('project-cursor', 50, ' backend ');
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe(
+      '/api/v1/projects?cursor=project-cursor&limit=50&q=backend'
+    );
+  });
+
+  it('passes the repository cursor for active and deleted pages', async () => {
+    await reposApi.list('project', 'repo-cursor', true);
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe(
+      '/api/v1/projects/project/repositories?cursor=repo-cursor&deleted=true'
+    );
   });
 });
 

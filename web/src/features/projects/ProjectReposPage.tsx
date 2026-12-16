@@ -1,6 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, GitBranch, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { reposApi } from '../../api/endpoints';
 import type { Repository } from '../../api/types';
@@ -38,13 +38,28 @@ export function ProjectReposPage() {
 
   const canManage = can('project.manage');
 
-  const { data, isLoading, error } = useQuery({
+  const {
+    data,
+    isLoading,
+    error,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = useInfiniteQuery({
     queryKey: ['project-repos', projectId, showTrash],
-    queryFn: () => reposApi.list(projectId, undefined, showTrash),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => reposApi.list(projectId, pageParam, showTrash),
+    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
   });
 
+  useEffect(() => {
+    if (searchText.trim() && hasNextPage && !isFetchingNextPage) {
+      void fetchNextPage();
+    }
+  }, [searchText, hasNextPage, isFetchingNextPage, fetchNextPage, data?.pages.length]);
+
   const repos = useMemo(() => {
-    const raw = data?.items ?? [];
+    const raw = data?.pages.flatMap((page) => page.items) ?? [];
     const q = searchText.trim().toLowerCase();
     if (!q) return raw;
     return raw.filter(
@@ -53,7 +68,7 @@ export function ProjectReposPage() {
         r.slug.toLowerCase().includes(q) ||
         (r.description || '').toLowerCase().includes(q)
     );
-  }, [data?.items, searchText]);
+  }, [data?.pages, searchText]);
 
   const activeRepo = useMemo(
     () => repos.find((r) => r.id === selectedId) ?? repos[0] ?? null,
@@ -235,6 +250,23 @@ export function ProjectReposPage() {
                 })}
               </tbody>
             </table>
+            {hasNextPage && !searchText.trim() && (
+              <div className="p-4 flex justify-center border-t border-[#E8E8E5]">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={isFetchingNextPage}
+                  onClick={() => void fetchNextPage()}
+                >
+                  {isFetchingNextPage ? '加载中...' : '加载更多仓库'}
+                </Button>
+              </div>
+            )}
+            {searchText.trim() && isFetchingNextPage && (
+              <div className="p-3 text-center text-xs text-[#8A8A84] border-t border-[#E8E8E5]">
+                正在搜索后续页面...
+              </div>
+            )}
           </div>
 
           {/* Right Inspector Pane (4 cols) */}

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { ArrowUpRight, FolderGit2, Plus, Server, Settings, Users } from 'lucide-react';
 import { projectsApi } from '../../api/endpoints';
 import type { Project } from '../../api/types';
@@ -31,10 +31,18 @@ export function ProjectsListPage() {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
 
-  const { data, isLoading, error } = useQuery({
+  const {
+    data,
+    isLoading,
+    error,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = useInfiniteQuery({
     queryKey: ['projects', debouncedQ],
-    queryFn: () => projectsApi.list(undefined, 50, debouncedQ),
-    placeholderData: keepPreviousData,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => projectsApi.list(pageParam, 50, debouncedQ),
+    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
   });
 
   const createMutation = useMutation({
@@ -50,7 +58,7 @@ export function ProjectsListPage() {
   });
 
   const items = useMemo(() => {
-    const raw = data?.items || [];
+    const raw = data?.pages.flatMap((page) => page.items) ?? [];
     const q = debouncedQ.trim().toLowerCase();
     if (!q) return raw;
     return raw.filter(
@@ -59,7 +67,7 @@ export function ProjectsListPage() {
         p.slug.toLowerCase().includes(q) ||
         (p.description || '').toLowerCase().includes(q)
     );
-  }, [data?.items, debouncedQ]);
+  }, [data?.pages, debouncedQ]);
 
   const activeProject = items.find((p) => p.id === selectedId) || items[0] || null;
 
@@ -179,6 +187,18 @@ export function ProjectsListPage() {
                 })}
               </tbody>
             </table>
+            {hasNextPage && (
+              <div className="p-4 flex justify-center border-t border-[#E8E8E5]">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={isFetchingNextPage}
+                  onClick={() => void fetchNextPage()}
+                >
+                  {isFetchingNextPage ? '加载中...' : '加载更多工程'}
+                </Button>
+              </div>
+            )}
           </div>
 
           {/* Right: Contextual Inspector Pane */}
