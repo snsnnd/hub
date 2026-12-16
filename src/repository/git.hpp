@@ -102,6 +102,7 @@ public:
                                 const CommitCommand& command);
 
     const std::filesystem::path& Root() const noexcept { return root_; }
+    std::shared_ptr<std::mutex> LockRepository(const std::string& id);
 
 private:
     std::shared_ptr<std::mutex> MutationMutex(const std::string& id);

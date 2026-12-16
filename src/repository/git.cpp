@@ -110,7 +110,11 @@ std::shared_ptr<std::mutex> GitService::MutationMutex(const std::string& id) {
     return created;
 }
 
-std::filesystem::path GitService::Bare(const Repository& repository) const {
+std::shared_ptr<std::mutex> GitService::LockRepository(const std::string& id) {
+    return MutationMutex(id);
+}
+
+
     return root_ / (repository.id + ".git");
 }
 

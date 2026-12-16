@@ -222,6 +222,8 @@ Repository Application::RestoreRepository(const std::string& token, const std::s
 void Application::DeleteRepository(const std::string& token, const std::string& id,
                                    std::int64_t expected_version) {
     ValidateId(id);
+    const auto mutation = impl_->git.LockRepository(id);
+    std::lock_guard lock(*mutation);
     const auto actor = impl_->Authenticate(token);
     const auto repository = impl_->repositories.Find(id);
     if (!repository || repository->state == "provisioning") {
@@ -253,6 +255,8 @@ void Application::DeleteRepository(const std::string& token, const std::string& 
 Repository Application::RecoverRepository(const std::string& token, const std::string& id,
                                           std::int64_t expected_version) {
     ValidateId(id);
+    const auto mutation = impl_->git.LockRepository(id);
+    std::lock_guard lock(*mutation);
     const auto actor = impl_->Authenticate(token);
     const auto repository = impl_->repositories.FindDeleted(id);
     if (!repository || repository->state == "provisioning") {
@@ -287,6 +291,8 @@ int Application::PurgeDeletedRepositories(std::int64_t cutoff_ms) {
     if (cutoff_ms < 0) Invalid("Invalid retention cutoff");
     int purged = 0;
     for (const auto& id : impl_->repositories.DeletedBefore(cutoff_ms)) {
+        const auto mutation = impl_->git.LockRepository(id);
+        std::lock_guard lock(*mutation);
         const auto keys = impl_->attachments.KeysForRepository(id);
         impl_->git.PurgeTrash(id);
         impl_->knowledge_index.Purge(id);
