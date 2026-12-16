@@ -51,7 +51,8 @@ public:
     void Logout(const std::string& token);
     User CreateUser(const std::string& token, const std::string& username,
                     const std::string& password);
-    Page<User> ListUsers(const std::string& token, int limit, const std::optional<std::string>& cursor);
+    Page<User> ListUsers(const std::string& token, int limit, const std::optional<std::string>& cursor,
+                         const std::string& q = "", bool include_deleted = false);
     User GetUser(const std::string& token, const std::string& id);
     User UpdateUser(const std::string& token, const std::string& id, std::int64_t version,
                     const std::optional<std::string>& username,
@@ -63,7 +64,8 @@ public:
                        std::int64_t version, const std::string& password);
     User RevokeSessions(const std::string& token, const std::string& id, std::int64_t version);
     Team CreateTeam(const std::string& token, const std::string& name, const std::string& description);
-    Page<Team> ListTeams(const std::string& token, int limit, const std::optional<std::string>& cursor);
+    Page<Team> ListTeams(const std::string& token, int limit, const std::optional<std::string>& cursor,
+                         const std::string& q = "");
     Team GetTeam(const std::string& token, const std::string& id);
     Team UpdateTeam(const std::string& token, const std::string& id, std::int64_t version,
                     const std::optional<std::string>& name, const std::optional<std::string>& description);
@@ -82,16 +84,21 @@ public:
                           const std::string& name, const std::string& description);
     Project GetProject(const std::string& token, const std::string& id);
     ProjectPage ListProjects(const std::string& token, int limit,
-                             const std::optional<std::string>& cursor);
+                             const std::optional<std::string>& cursor,
+                             const std::string& q = "");
     Project UpdateProject(const std::string& token, const std::string& id,
                           std::int64_t expected_version,
                           const std::optional<std::string>& name,
                           const std::optional<std::string>& description);
+    void DeleteProject(const std::string& token, const std::string& id,
+                       std::int64_t expected_version);
     Repository CreateRepository(const std::string& token, const std::string& project_id,
                                 const std::string& slug, const std::string& name,
                                 const std::string& description, const std::string& default_branch);
     Page<Repository> ListRepositories(const std::string& token, const std::string& project_id,
                                       int limit, const std::optional<std::string>& cursor);
+    Page<Repository> ListDeletedRepositories(const std::string& token, const std::string& project_id,
+                                             int limit, const std::optional<std::string>& cursor);
     Repository GetRepository(const std::string& token, const std::string& id);
     Repository UpdateRepository(const std::string& token, const std::string& id,
                                 std::int64_t expected_version,
@@ -105,6 +112,8 @@ public:
                                  std::int64_t expected_version);
     void DeleteRepository(const std::string& token, const std::string& id,
                           std::int64_t expected_version);
+    Repository RecoverRepository(const std::string& token, const std::string& id,
+                                 std::int64_t expected_version);
     int PurgeDeletedRepositories(std::int64_t cutoff_ms);
     repository::RepositoryReconcile ReconcileRepository(const std::string& id, bool accept_current);
     repository::GitHttpResponse ServeGit(const std::string& token, const std::string& id,
@@ -194,7 +203,8 @@ public:
                                   const std::string& target_labels_json);
     Page<Environment> ListProjectEnvironments(const std::string& token,
                                               const std::string& project_id, int limit,
-                                              const std::optional<std::string>& cursor);
+                                              const std::optional<std::string>& cursor,
+                                              const std::string& q = "");
     Environment GetEnvironment(const std::string& token, const std::string& id);
     Environment UpdateEnvironment(const std::string& token, const std::string& id,
                                   std::int64_t expected_version,

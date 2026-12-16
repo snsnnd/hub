@@ -1,17 +1,21 @@
 import React, { useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, GitBranch, Plus } from 'lucide-react';
+import { ArrowRight, GitBranch, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { reposApi } from '../../api/endpoints';
+import type { Repository } from '../../api/types';
 import { useProjectContext } from './ProjectLayout';
 import {
   Button,
+  ContextMenu,
   CopyButton,
   EmptyState,
   ErrorAlert,
   LoadingBlock,
   Modal,
+  SearchInput,
   StatusBadge,
+  copyText,
   formatTime,
 } from '../../components/ui';
 
@@ -19,20 +23,38 @@ export function ProjectReposPage() {
   const { projectId = '' } = useParams();
   const { can } = useProjectContext();
   const qc = useQueryClient();
+  const navigate = useNavigate();
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [searchText, setSearchText] = useState('');
+  const [showTrash, setShowTrash] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; repo: Repository } | null>(null);
+
   const [openCreate, setOpenCreate] = useState(false);
   const [slug, setSlug] = useState('');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [defaultBranch, setDefaultBranch] = useState('main');
 
+  const canManage = can('project.manage');
+
   const { data, isLoading, error } = useQuery({
-    queryKey: ['project-repos', projectId],
-    queryFn: () => reposApi.list(projectId),
+    queryKey: ['project-repos', projectId, showTrash],
+    queryFn: () => reposApi.list(projectId, undefined, showTrash),
   });
 
-  const repos = data?.items ?? [];
+  const repos = useMemo(() => {
+    const raw = data?.items ?? [];
+    const q = searchText.trim().toLowerCase();
+    if (!q) return raw;
+    return raw.filter(
+      (r) =>
+        r.name.toLowerCase().includes(q) ||
+        r.slug.toLowerCase().includes(q) ||
+        (r.description || '').toLowerCase().includes(q)
+    );
+  }, [data?.items, searchText]);
+
   const activeRepo = useMemo(
     () => repos.find((r) => r.id === selectedId) ?? repos[0] ?? null,
     [repos, selectedId]
@@ -49,11 +71,19 @@ export function ProjectReposPage() {
     onSuccess: (created) => {
       void qc.invalidateQueries({ queryKey: ['project-repos', projectId] });
       setOpenCreate(false);
+      setShowTrash(false);
       setSelectedId(created.id);
       setSlug('');
       setName('');
       setDescription('');
       setDefaultBranch('main');
+    },
+  });
+
+  const recoverMutation = useMutation({
+    mutationFn: (r: Repository) => reposApi.recover(r.id, r.version),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['project-repos', projectId] });
     },
   });
 
@@ -64,29 +94,76 @@ export function ProjectReposPage() {
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
-      <div className="px-6 py-3 border-b border-[#E8E8E5] flex items-center justify-between gap-4 bg-white">
+      <div className="px-6 py-3 border-b border-[#E8E8E5] flex flex-wrap items-center justify-between gap-3 bg-white">
         <div className="flex items-center gap-2.5">
-          <h2 className="text-sm font-semibold text-[#161615]">Git 仓库</h2>
+          <h2 className="text-sm font-semibold text-[#161615]">
+            {showTrash ? '仓库回收站' : 'Git 仓库'}
+          </h2>
           {data && <span className="text-xs font-mono text-[#8A8A84] tabular-nums">{repos.length}</span>}
         </div>
-        {can('repository.create') && (
-          <Button size="sm" onClick={() => setOpenCreate(true)}>
-            <Plus className="w-3.5 h-3.5" />
-            新建仓库
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <SearchInput
+            value={searchText}
+            onChange={setSearchText}
+            placeholder="搜索仓库名称或 Slug..."
+            className="w-52"
+          />
+          {canManage && (
+            <Button
+              size="sm"
+              variant={showTrash ? 'primary' : 'secondary'}
+              onClick={() => {
+                setShowTrash((prev) => !prev);
+                setSelectedId(null);
+              }}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {showTrash ? '返回活跃仓库' : '回收站'}
+            </Button>
+          )}
+          {!showTrash && can('repository.create') && (
+            <Button size="sm" onClick={() => setOpenCreate(true)}>
+              <Plus className="w-3.5 h-3.5" />
+              新建仓库
+            </Button>
+          )}
+        </div>
       </div>
 
-      {error && (
+      {(error || recoverMutation.error) && (
         <div className="px-6 pt-4">
-          <ErrorAlert error={error} />
+          <ErrorAlert error={error || recoverMutation.error} />
         </div>
       )}
 
       {isLoading ? (
         <LoadingBlock />
       ) : repos.length === 0 ? (
-        <EmptyState title="暂无仓库" description="新建一个 Git bare 仓库以开始版本托管与知识库管理。" />
+        <div className="p-6">
+          <EmptyState
+            title={
+              searchText.trim()
+                ? '未找到匹配的仓库'
+                : showTrash
+                  ? '回收站为空'
+                  : '暂无仓库'
+            }
+            description={
+              searchText.trim()
+                ? '请尝试调整搜索关键词。'
+                : showTrash
+                  ? '软删除的仓库会暂存在此，管理员可在离线清理前一键恢复。'
+                  : '新建一个 Git bare 仓库以开始版本托管与知识库管理。'
+            }
+            action={
+              searchText.trim() ? (
+                <Button size="sm" variant="secondary" onClick={() => setSearchText('')}>
+                  清空搜索
+                </Button>
+              ) : undefined
+            }
+          />
+        </div>
       ) : (
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0">
           {/* Left Master Table (8 cols) */}
@@ -107,6 +184,17 @@ export function ProjectReposPage() {
                     <tr
                       key={r.id}
                       onClick={() => setSelectedId(r.id)}
+                      onDoubleClick={() => {
+                        if (!showTrash) {
+                          navigate(`/projects/${projectId}/repos/${r.id}/code`);
+                        }
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setSelectedId(r.id);
+                        setCtxMenu({ x: e.clientX, y: e.clientY, repo: r });
+                      }}
+                      title={showTrash ? undefined : '双击直接进入仓库，右键打开快捷菜单'}
                       className={`cursor-pointer transition-colors ${
                         selected ? 'bg-[#F2F2EE]' : 'hover:bg-[#F7F7F6]'
                       }`}
@@ -119,7 +207,13 @@ export function ProjectReposPage() {
                             }`}
                           />
                           <div className="min-w-0">
-                            <div className="font-medium text-[#161615] truncate">{r.name}</div>
+                            <div
+                              className={`font-medium truncate ${
+                                showTrash ? 'text-[#8A8A84] line-through' : 'text-[#161615]'
+                              }`}
+                            >
+                              {r.name}
+                            </div>
                             <div className="text-[11px] font-mono text-[#8A8A84] truncate">{r.slug}</div>
                           </div>
                         </div>
@@ -131,7 +225,7 @@ export function ProjectReposPage() {
                         </span>
                       </td>
                       <td className="py-3 px-3">
-                        <StatusBadge state={r.state} />
+                        <StatusBadge state={showTrash ? 'deleted' : r.state} />
                       </td>
                       <td className="py-3 pl-3 pr-6 text-right text-xs font-mono text-[#8A8A84] tabular-nums whitespace-nowrap">
                         {formatTime(r.created_at)}
@@ -151,43 +245,67 @@ export function ProjectReposPage() {
                   <div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-mono text-[#8A8A84]">{activeRepo.slug}</span>
-                      <StatusBadge state={activeRepo.state} />
+                      <StatusBadge state={showTrash ? 'deleted' : activeRepo.state} />
                     </div>
-                    <h3 className="text-base font-semibold text-[#161615] mt-1">{activeRepo.name}</h3>
+                    <h3
+                      className={`text-base font-semibold mt-1 ${
+                        showTrash ? 'text-[#8A8A84] line-through' : 'text-[#161615]'
+                      }`}
+                    >
+                      {activeRepo.name}
+                    </h3>
                     <p className="text-xs text-[#52524E] mt-2 leading-relaxed">
                       {activeRepo.description || '未填写仓库描述。'}
                     </p>
                   </div>
 
-                  <div className="border-t border-[#E8E8E5] pt-4 space-y-2">
-                    <div className="text-[11px] font-medium text-[#8A8A84]">Clone URL</div>
-                    <div className="flex items-center justify-between gap-2 px-2.5 py-2 bg-white border border-[#E8E8E5] rounded-xl">
-                      <code className="text-[11px] font-mono text-[#161615] truncate">
-                        {`${originPrefix}${activeRepo.clone_url}`}
-                      </code>
-                      <CopyButton text={`${originPrefix}${activeRepo.clone_url}`} label="复制" />
-                    </div>
-                  </div>
-
-                  <div className="border-t border-[#E8E8E5] pt-4 space-y-1.5">
-                    <div className="text-[11px] font-medium text-[#8A8A84] mb-2">工作区入口</div>
-                    {[
-                      { label: '代码浏览与在线提交', to: `/projects/${projectId}/repos/${activeRepo.id}/code` },
-                      { label: 'Markdown 知识库', to: `/projects/${projectId}/repos/${activeRepo.id}/knowledge` },
-                      { label: '构建任务 (Jobs)', to: `/projects/${projectId}/repos/${activeRepo.id}/jobs` },
-                      { label: '发布版本 (Releases)', to: `/projects/${projectId}/repos/${activeRepo.id}/releases` },
-                      { label: '仓库附件', to: `/projects/${projectId}/repos/${activeRepo.id}/attachments` },
-                    ].map((item) => (
-                      <Link
-                        key={item.to}
-                        to={item.to}
-                        className="flex items-center justify-between px-3 py-2 rounded-xl bg-white border border-[#E8E8E5] hover:border-[#161615] text-xs font-medium text-[#161615] transition-colors"
+                  {showTrash ? (
+                    <div className="border-t border-[#E8E8E5] pt-4 space-y-3">
+                      <p className="text-xs text-[#52524E] leading-relaxed">
+                        该仓库目前位于回收站（data/trash/），恢复后将重新开放 API、Web 浏览与 Git 访问。
+                      </p>
+                      <Button
+                        size="sm"
+                        disabled={recoverMutation.isPending}
+                        onClick={() => recoverMutation.mutate(activeRepo)}
                       >
-                        <span>{item.label}</span>
-                        <ArrowRight className="w-3.5 h-3.5 text-[#8A8A84]" />
-                      </Link>
-                    ))}
-                  </div>
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        {recoverMutation.isPending ? '恢复中...' : '从回收站恢复仓库'}
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="border-t border-[#E8E8E5] pt-4 space-y-2">
+                        <div className="text-[11px] font-medium text-[#8A8A84]">Clone URL</div>
+                        <div className="flex items-center justify-between gap-2 px-2.5 py-2 bg-white border border-[#E8E8E5] rounded-xl">
+                          <code className="text-[11px] font-mono text-[#161615] truncate">
+                            {`${originPrefix}${activeRepo.clone_url}`}
+                          </code>
+                          <CopyButton text={`${originPrefix}${activeRepo.clone_url}`} label="复制" />
+                        </div>
+                      </div>
+
+                      <div className="border-t border-[#E8E8E5] pt-4 space-y-1.5">
+                        <div className="text-[11px] font-medium text-[#8A8A84] mb-2">工作区入口</div>
+                        {[
+                          { label: '代码浏览与在线提交', to: `/projects/${projectId}/repos/${activeRepo.id}/code` },
+                          { label: 'Markdown 知识库', to: `/projects/${projectId}/repos/${activeRepo.id}/knowledge` },
+                          { label: '构建任务 (Jobs)', to: `/projects/${projectId}/repos/${activeRepo.id}/jobs` },
+                          { label: '发布版本 (Releases)', to: `/projects/${projectId}/repos/${activeRepo.id}/releases` },
+                          { label: '仓库附件', to: `/projects/${projectId}/repos/${activeRepo.id}/attachments` },
+                        ].map((item) => (
+                          <Link
+                            key={item.to}
+                            to={item.to}
+                            className="flex items-center justify-between px-3 py-2 rounded-xl bg-white border border-[#E8E8E5] hover:border-[#161615] text-xs font-medium text-[#161615] transition-colors"
+                          >
+                            <span>{item.label}</span>
+                            <ArrowRight className="w-3.5 h-3.5 text-[#8A8A84]" />
+                          </Link>
+                        ))}
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 <div className="border-t border-[#E8E8E5] pt-3 space-y-1.5 text-[11px] font-mono text-[#8A8A84]">
@@ -208,6 +326,55 @@ export function ProjectReposPage() {
             )}
           </aside>
         </div>
+      )}
+
+      {ctxMenu && (
+        <ContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          onClose={() => setCtxMenu(null)}
+          items={
+            showTrash
+              ? [
+                  {
+                    label: '从回收站恢复仓库',
+                    onClick: () => recoverMutation.mutate(ctxMenu.repo),
+                  },
+                  {
+                    label: '复制仓库 UUID',
+                    dividerBefore: true,
+                    onClick: () => void copyText(ctxMenu.repo.id),
+                  },
+                ]
+              : [
+                  {
+                    label: '打开代码仓库',
+                    onClick: () => navigate(`/projects/${projectId}/repos/${ctxMenu.repo.id}/code`),
+                  },
+                  {
+                    label: '提交记录',
+                    onClick: () => navigate(`/projects/${projectId}/repos/${ctxMenu.repo.id}/commits`),
+                  },
+                  {
+                    label: '分支与标签',
+                    onClick: () => navigate(`/projects/${projectId}/repos/${ctxMenu.repo.id}/refs`),
+                  },
+                  {
+                    label: '仓库设置',
+                    onClick: () => navigate(`/projects/${projectId}/repos/${ctxMenu.repo.id}/settings`),
+                  },
+                  {
+                    label: '复制 Clone URL',
+                    dividerBefore: true,
+                    onClick: () => void copyText(`${originPrefix}${ctxMenu.repo.clone_url}`),
+                  },
+                  {
+                    label: '复制仓库 UUID',
+                    onClick: () => void copyText(ctxMenu.repo.id),
+                  },
+                ]
+          }
+        />
       )}
 
       <Modal open={openCreate} title="新建 Git 仓库" onClose={() => setOpenCreate(false)}>

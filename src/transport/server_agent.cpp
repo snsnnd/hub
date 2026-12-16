@@ -25,11 +25,16 @@ std::vector<std::string> StringArray(const Json::Value& body, const char* name) 
 }
 
 std::int64_t ExpiresAt(const Json::Value& body) {
+    if (body.isMember("never_expires") && body["never_expires"].isBool() &&
+        body["never_expires"].asBool()) {
+        return 0;
+    }
     if (!body.isMember("expires_in_days") || !body["expires_in_days"].isInt()) {
         Invalid("expires_in_days is required");
     }
     const auto days = body["expires_in_days"].asInt();
-    if (days < 1 || days > 365) Invalid("expires_in_days must be from 1 to 365");
+    if (days == 0) return 0;
+    if (days < 1 || days > 365) Invalid("expires_in_days must be 0 (never expires) or from 1 to 365");
     return platform::NowMs() + static_cast<std::int64_t>(days) * 24 * 60 * 60 * 1000;
 }
 
@@ -99,7 +104,7 @@ std::optional<drogon::HttpResponsePtr> DispatchAgentRoutes(
         if (method == drogon::Post) {
             const auto token = Token(request);
             const auto body = ParseObject(
-                request, {"name", "scopes", "project_ids", "repository_ids", "expires_in_days"});
+                request, {"name", "scopes", "project_ids", "repository_ids", "expires_in_days", "never_expires"});
             const auto created = application.CreateAgentToken(
                 token, id, RequiredString(body, "name"), StringArray(body, "scopes"),
                 StringArray(body, "project_ids"), StringArray(body, "repository_ids"),

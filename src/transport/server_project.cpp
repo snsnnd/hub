@@ -75,16 +75,22 @@ if (path == "/api/v1/projects" && method == drogon::Get) {
         }
         cursor = iterator->second;
     }
-    return JsonResponse(PageJson(application.ListProjects(token, limit, cursor), ProjectJson), 200, request_id);
+    const auto q_it = parameters.find("q");
+    const std::string q = q_it != parameters.end() ? q_it->second : std::string{};
+    return JsonResponse(PageJson(application.ListProjects(token, limit, cursor, q), ProjectJson), 200, request_id);
 }
 constexpr std::string_view project_prefix = "/api/v1/projects/";
 if (path.compare(0, project_prefix.size(), project_prefix) == 0 &&
-    (method == drogon::Get || method == drogon::Patch)) {
+    (method == drogon::Get || method == drogon::Patch || method == drogon::Delete)) {
     const auto id = path.substr(project_prefix.size());
     if (!id.empty() && id.find('/') == std::string::npos) {
         const auto token = Token(request);
         if (!IsUuid(id)) {
             Invalid("Project id must be a UUID");
+        }
+        if (method == drogon::Delete) {
+            application.DeleteProject(token, id, Version(request));
+            return NoContent(request_id);
         }
         Project project;
         if (method == drogon::Get) {

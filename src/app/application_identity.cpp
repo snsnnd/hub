@@ -174,11 +174,12 @@ User Application::CreateUser(const std::string& token, const std::string& userna
 }
 
 Page<User> Application::ListUsers(const std::string& token, int limit,
-                                 const std::optional<std::string>& cursor) {
+                                 const std::optional<std::string>& cursor,
+                                 const std::string& q, bool include_deleted) {
     const auto after = ListCursor(limit, cursor);
     return impl_->database.WithConnection([&](sqlite3*) {
         impl_->RequireAdmin(token);
-        return MakePage(impl_->identities.ListUsers(after, limit + 1), limit);
+        return MakePage(impl_->identities.ListUsers(after, limit + 1, q, include_deleted), limit);
     });
 }
 
@@ -295,11 +296,12 @@ Team Application::CreateTeam(const std::string& token, const std::string& name, 
 }
 
 Page<Team> Application::ListTeams(const std::string& token, int limit,
-                                 const std::optional<std::string>& cursor) {
+                                 const std::optional<std::string>& cursor,
+                                 const std::string& q) {
     const auto after = ListCursor(limit, cursor);
     return impl_->database.WithConnection([&](sqlite3*) {
         impl_->RequireAdmin(token);
-        return MakePage(impl_->identities.ListTeams(after, limit + 1), limit);
+        return MakePage(impl_->identities.ListTeams(after, limit + 1, q), limit);
     });
 }
 

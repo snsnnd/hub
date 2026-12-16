@@ -22,7 +22,8 @@ public:
     std::optional<Environment> FindEnvironmentBySlug(const std::string& project_id,
                                                      const std::string& slug);
     std::vector<Environment> ListEnvironments(const std::string& project_id,
-                                              const std::string& after, int count);
+                                              const std::string& after, int count,
+                                              const std::string& q = "");
     bool UpdateEnvironment(const Environment& environment, std::int64_t expected_version);
     bool DeleteEnvironment(const std::string& id, std::int64_t expected_version);
     int CountActiveDeployments(const std::string& environment_id);

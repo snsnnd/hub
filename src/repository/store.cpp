@@ -57,11 +57,36 @@ std::optional<Repository> Store::Find(const std::string& id) {
     });
 }
 
+std::optional<Repository> Store::FindDeleted(const std::string& id) {
+    return database_.WithConnection([&](sqlite3* database) -> std::optional<Repository> {
+        platform::Statement query(database,
+            "SELECT id,project_id,slug,name,description,default_branch,object_format,state,version,created_by,created_at "
+            "FROM repository_repositories WHERE id=? AND deleted_at>0");
+        query.Bind(1, id);
+        if (!query.Step()) return std::nullopt;
+        return ReadRepository(query);
+    });
+}
+
 std::vector<Repository> Store::List(const std::string& project_id, const std::string& after, int count) {
     return database_.WithConnection([&](sqlite3* database) {
         platform::Statement query(database,
             "SELECT id,project_id,slug,name,description,default_branch,object_format,state,version,created_by,created_at "
             "FROM repository_repositories WHERE project_id=? AND state!='provisioning' AND deleted_at=0 AND id>? ORDER BY id LIMIT ?");
+        query.Bind(1, project_id);
+        query.Bind(2, after);
+        query.Bind(3, static_cast<std::int64_t>(count));
+        std::vector<Repository> result;
+        while (query.Step()) result.push_back(ReadRepository(query));
+        return result;
+    });
+}
+
+std::vector<Repository> Store::ListDeleted(const std::string& project_id, const std::string& after, int count) {
+    return database_.WithConnection([&](sqlite3* database) {
+        platform::Statement query(database,
+            "SELECT id,project_id,slug,name,description,default_branch,object_format,state,version,created_by,created_at "
+            "FROM repository_repositories WHERE project_id=? AND state!='provisioning' AND deleted_at>0 AND id>? ORDER BY id LIMIT ?");
         query.Bind(1, project_id);
         query.Bind(2, after);
         query.Bind(3, static_cast<std::int64_t>(count));
@@ -144,6 +169,18 @@ bool Store::MarkDeleted(const std::string& id, std::int64_t deleted_at, std::int
         update.Bind(1, deleted_at);
         update.Bind(2, id);
         update.Bind(3, expected_version);
+        update.Step();
+        return sqlite3_changes(database) == 1;
+    });
+}
+
+bool Store::ClearDeleted(const std::string& id, std::int64_t expected_version) {
+    return database_.WithConnection([&](sqlite3* database) {
+        platform::Statement update(database,
+            "UPDATE repository_repositories SET deleted_at=0,version=version+1 "
+            "WHERE id=? AND version=? AND deleted_at>0");
+        update.Bind(1, id);
+        update.Bind(2, expected_version);
         update.Step();
         return sqlite3_changes(database) == 1;
     });

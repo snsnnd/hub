@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -9,6 +9,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Terminal,
+  Trash2,
 } from 'lucide-react';
 import { deploymentsApi, environmentsApi, sshApi } from '../../api/endpoints';
 import type { Deployment, IssuedSshCertificate } from '../../api/types';
@@ -16,6 +17,7 @@ import { useProjectContext } from '../projects/ProjectLayout';
 import {
   Badge,
   Button,
+  ConfirmDialog,
   EmptyState,
   ErrorAlert,
   LoadingBlock,
@@ -31,6 +33,9 @@ export function EnvironmentDetailPage() {
   const { projectId = '', envId = '' } = useParams();
   const { can } = useProjectContext();
   const qc = useQueryClient();
+  const navigate = useNavigate();
+  const [confirmDeleteEnv, setConfirmDeleteEnv] = useState(false);
+  const [rollbackDepId, setRollbackDepId] = useState<string | null>(null);
 
   const [openDeploy, setOpenDeploy] = useState(false);
   const [releaseId, setReleaseId] = useState('');
@@ -80,8 +85,18 @@ export function EnvironmentDetailPage() {
     onSuccess: () => {
       setOpenDeploy(false);
       setReleaseId('');
+      setRollbackDepId(null);
       void qc.invalidateQueries({ queryKey: ['env', envId] });
       void qc.invalidateQueries({ queryKey: ['env-deployments', envId] });
+    },
+  });
+
+  const deleteEnvMutation = useMutation({
+    mutationFn: () => environmentsApi.delete(envId, envQuery.data!.version),
+    onSuccess: () => {
+      setConfirmDeleteEnv(false);
+      void qc.invalidateQueries({ queryKey: ['project-envs', projectId] });
+      navigate(`/projects/${projectId}/environments`);
     },
   });
 
@@ -162,10 +177,16 @@ export function EnvironmentDetailPage() {
         </div>
 
         {canManage && (
-          <Button size="sm" disabled={env.state === 'unknown'} onClick={() => setOpenDeploy(true)}>
-            <Rocket className="w-3.5 h-3.5" />
-            发起部署
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button size="sm" disabled={env.state === 'unknown'} onClick={() => setOpenDeploy(true)}>
+              <Rocket className="w-3.5 h-3.5" />
+              发起部署
+            </Button>
+            <Button size="sm" variant="danger" onClick={() => setConfirmDeleteEnv(true)}>
+              <Trash2 className="w-3.5 h-3.5" />
+              删除环境
+            </Button>
+          </div>
         )}
       </div>
 
@@ -231,11 +252,7 @@ export function EnvironmentDetailPage() {
                             size="sm"
                             variant="secondary"
                             disabled={rollbackMutation.isPending}
-                            onClick={() => {
-                              if (window.confirm('确认回滚到上一发布版本？')) {
-                                rollbackMutation.mutate(dep);
-                              }
-                            }}
+                            onClick={() => setRollbackDepId(dep.id)}
                           >
                             <RotateCcw className="w-3 h-3" />
                             回滚
@@ -535,6 +552,37 @@ export function EnvironmentDetailPage() {
           onClose={() => setIssuedCert(null)}
         />
       )}
+
+      <ConfirmDialog
+        open={confirmDeleteEnv}
+        title={`删除部署环境：${env.name}`}
+        description={
+          <>
+            删除后该环境及其 SSH 配置将被移除；若当前存在未完成（queued/claimed/running）的部署任务，后端会拒绝删除。
+          </>
+        }
+        confirmText={env.slug}
+        confirmLabel="确认删除环境"
+        isPending={deleteEnvMutation.isPending}
+        error={deleteEnvMutation.error}
+        onConfirm={() => deleteEnvMutation.mutate()}
+        onClose={() => setConfirmDeleteEnv(false)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(rollbackDepId)}
+        title="确认回滚部署"
+        description="将触发一次新的回滚部署任务，把当前环境恢复到上一发布版本（Previous Release）。"
+        confirmLabel="确认回滚"
+        danger={false}
+        isPending={rollbackMutation.isPending}
+        error={rollbackMutation.error}
+        onConfirm={() => {
+          const deployment = depsQuery.data?.items.find((d) => d.id === rollbackDepId);
+          if (deployment) rollbackMutation.mutate(deployment);
+        }}
+        onClose={() => setRollbackDepId(null)}
+      />
     </div>
   );
 }

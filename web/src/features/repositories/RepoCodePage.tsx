@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronRight,
@@ -59,10 +59,18 @@ export function RepoCodePage() {
     queryFn: () => reposApi.listRefs(repo.id),
   });
 
-  const branches = useMemo(
-    () => (refsQuery.data?.items || []).filter((r) => r.type === 'branch'),
-    [refsQuery.data]
-  );
+  const allRefs = useMemo(() => refsQuery.data?.items || [], [refsQuery.data]);
+  const branches = useMemo(() => allRefs.filter((r) => r.type === 'branch'), [allRefs]);
+  const refExists = useMemo(() => allRefs.some((r) => r.name === selectedRef), [allRefs, selectedRef]);
+
+  useEffect(() => {
+    if (refsQuery.isSuccess && allRefs.length > 0 && !refExists) {
+      const fallback = branches[0]?.name || allRefs[0].name;
+      setSelectedRef(fallback);
+      setCurrentPath('');
+      setSelectedBlob(null);
+    }
+  }, [refsQuery.isSuccess, allRefs, branches, refExists]);
 
   const activeBranchObj = useMemo(
     () => branches.find((b) => b.name === selectedRef),
@@ -72,7 +80,7 @@ export function RepoCodePage() {
   const treeQuery = useQuery({
     queryKey: ['repo-tree', repo.id, selectedRef, currentPath],
     queryFn: () => reposApi.tree(repo.id, selectedRef, currentPath || undefined),
-    enabled: branches.length > 0 || (refsQuery.data?.items.length ?? 0) > 0,
+    enabled: refsQuery.isSuccess && refExists,
   });
 
   const blobQuery = useQuery({

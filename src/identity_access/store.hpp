@@ -36,7 +36,7 @@ public:
     std::optional<Credentials> FindCredentials(const std::string& username);
     std::optional<Credentials> CredentialsById(const std::string& id);
     std::optional<User> FindUser(const std::string& id);
-    std::vector<User> ListUsers(const std::string& after, int count);
+    std::vector<User> ListUsers(const std::string& after, int count, const std::string& q = "", bool include_deleted = false);
     void InsertUser(const User& user, const std::string& password_hash);
     void UpdateUser(const User& user);
     void SetPassword(const std::string& id, const std::string& hash);
@@ -48,7 +48,7 @@ public:
     void DeleteUserRelations(const std::string& user_id);
     void InsertTeam(const Team& team);
     std::optional<Team> FindTeam(const std::string& id);
-    std::vector<Team> ListTeams(const std::string& after, int count);
+    std::vector<Team> ListTeams(const std::string& after, int count, const std::string& q = "");
     void UpdateTeam(const Team& team);
     void DeleteTeam(const std::string& id);
     std::vector<User> ListMembers(const std::string& team_id, const std::string& after, int count);

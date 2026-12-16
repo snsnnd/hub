@@ -1,29 +1,40 @@
-import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import React, { useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowUpRight, FolderGit2, Plus, Server, Settings, Users } from 'lucide-react';
 import { projectsApi } from '../../api/endpoints';
+import type { Project } from '../../api/types';
 import {
   Button,
+  ContextMenu,
   EmptyState,
   ErrorAlert,
   LoadingBlock,
   Modal,
+  SearchInput,
   StatusBadge,
+  copyText,
   formatTime,
+  useDebouncedValue,
 } from '../../components/ui';
 
 export function ProjectsListPage() {
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [searchText, setSearchText] = useState('');
+  const debouncedQ = useDebouncedValue(searchText, 220);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; project: Project } | null>(null);
+
   const [openCreate, setOpenCreate] = useState(false);
   const [slug, setSlug] = useState('');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['projects'],
-    queryFn: () => projectsApi.list(),
+    queryKey: ['projects', debouncedQ],
+    queryFn: () => projectsApi.list(undefined, 50, debouncedQ),
+    placeholderData: keepPreviousData,
   });
 
   const createMutation = useMutation({
@@ -38,21 +49,40 @@ export function ProjectsListPage() {
     },
   });
 
-  const items = data?.items || [];
+  const items = useMemo(() => {
+    const raw = data?.items || [];
+    const q = debouncedQ.trim().toLowerCase();
+    if (!q) return raw;
+    return raw.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.slug.toLowerCase().includes(q) ||
+        (p.description || '').toLowerCase().includes(q)
+    );
+  }, [data?.items, debouncedQ]);
+
   const activeProject = items.find((p) => p.id === selectedId) || items[0] || null;
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
       {/* Compact Page Toolbar */}
-      <div className="px-6 py-4 border-b border-[#E8E8E5] flex items-center justify-between gap-4">
+      <div className="px-6 py-4 border-b border-[#E8E8E5] flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-baseline gap-3">
           <h1 className="text-lg font-semibold text-[#161615]">工程</h1>
           <span className="text-xs font-mono text-[#8A8A84] tabular-nums">{items.length} 个活跃工程</span>
         </div>
-        <Button size="sm" onClick={() => setOpenCreate(true)}>
-          <Plus className="w-3.5 h-3.5" />
-          新建工程
-        </Button>
+        <div className="flex items-center gap-2.5">
+          <SearchInput
+            value={searchText}
+            onChange={setSearchText}
+            placeholder="搜索工程名称、Slug 或描述..."
+            className="w-60"
+          />
+          <Button size="sm" onClick={() => setOpenCreate(true)}>
+            <Plus className="w-3.5 h-3.5" />
+            新建工程
+          </Button>
+        </div>
       </div>
 
       <ErrorAlert error={error} />
@@ -61,14 +91,26 @@ export function ProjectsListPage() {
       {!isLoading && items.length === 0 && (
         <div className="p-6">
           <EmptyState
-            title="当前没有工程"
-            description="创建一个工程容器，用于承载 Git 仓库、知识库、构建流水线与部署环境。"
-            action={<Button onClick={() => setOpenCreate(true)}>新建工程</Button>}
+            title={debouncedQ.trim() ? '未找到匹配的工程' : '当前没有工程'}
+            description={
+              debouncedQ.trim()
+                ? '请尝试更换名称、Slug 或描述关键字。'
+                : '创建一个工程容器，用于承载 Git 仓库、知识库、构建流水线与部署环境。'
+            }
+            action={
+              debouncedQ.trim() ? (
+                <Button size="sm" variant="secondary" onClick={() => setSearchText('')}>
+                  清空搜索
+                </Button>
+              ) : (
+                <Button onClick={() => setOpenCreate(true)}>新建工程</Button>
+              )
+            }
           />
         </div>
       )}
 
-      {/* Master-Detail Split Pane (replaces flat 3-column card grid) */}
+      {/* Master-Detail Split Pane */}
       {items.length > 0 && (
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0">
           {/* Left: High-density Project Table */}
@@ -90,6 +132,13 @@ export function ProjectsListPage() {
                     <tr
                       key={proj.id}
                       onClick={() => setSelectedId(proj.id)}
+                      onDoubleClick={() => navigate(`/projects/${proj.id}/repositories`)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setSelectedId(proj.id);
+                        setCtxMenu({ x: e.clientX, y: e.clientY, project: proj });
+                      }}
+                      title="双击直接进入工程，右键打开快捷菜单"
                       className={`cursor-pointer transition-colors ${
                         isSelected ? 'bg-[#F3F6FB]' : 'hover:bg-[#F7F7F6]'
                       }`}
@@ -183,6 +232,37 @@ export function ProjectsListPage() {
             </aside>
           )}
         </div>
+      )}
+
+      {ctxMenu && (
+        <ContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          onClose={() => setCtxMenu(null)}
+          items={[
+            {
+              label: '打开工程',
+              onClick: () => navigate(`/projects/${ctxMenu.project.id}/repositories`),
+            },
+            {
+              label: '部署环境与 SSH',
+              onClick: () => navigate(`/projects/${ctxMenu.project.id}/environments`),
+            },
+            {
+              label: '成员与角色授权',
+              onClick: () => navigate(`/projects/${ctxMenu.project.id}/members`),
+            },
+            {
+              label: '工程设置',
+              onClick: () => navigate(`/projects/${ctxMenu.project.id}/settings`),
+            },
+            {
+              label: '复制工程 ID',
+              dividerBefore: true,
+              onClick: () => void copyText(ctxMenu.project.id),
+            },
+          ]}
+        />
       )}
 
       <Modal open={openCreate} title="新建工程" onClose={() => setOpenCreate(false)}>

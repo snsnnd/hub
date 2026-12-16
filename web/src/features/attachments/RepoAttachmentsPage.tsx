@@ -6,6 +6,7 @@ import { downloadAuthorizedFile } from '../../api/client';
 import { useRepoContext } from '../repositories/RepoLayout';
 import {
   Button,
+  ConfirmDialog,
   CopyButton,
   EmptyState,
   ErrorAlert,
@@ -25,6 +26,7 @@ export function RepoAttachmentsPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<unknown>(null);
   const [uploadState, setUploadState] = useState<ResumableUploadProgress | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; version: number; name: string } | null>(null);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['repo-attachments', repo.id],
@@ -40,6 +42,7 @@ export function RepoAttachmentsPage() {
   const deleteMutation = useMutation({
     mutationFn: ({ id, version }: { id: string; version: number }) => attachmentsApi.delete(id, version),
     onSuccess: () => {
+      setDeleteTarget(null);
       void qc.invalidateQueries({ queryKey: ['repo-attachments', repo.id] });
     },
   });
@@ -231,7 +234,7 @@ export function RepoAttachmentsPage() {
                       size="sm"
                       variant="danger"
                       disabled={deleteMutation.isPending}
-                      onClick={() => deleteMutation.mutate({ id: activeAtt.id, version: activeAtt.version })}
+                      onClick={() => setDeleteTarget({ id: activeAtt.id, version: activeAtt.version, name: activeAtt.display_name })}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       软删除
@@ -243,6 +246,19 @@ export function RepoAttachmentsPage() {
           </aside>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={`软删除附件：${deleteTarget?.name || ''}`}
+        description="附件将被软删除并从列表隐藏（对象保留 7 天后清理）。"
+        confirmLabel="确认软删除"
+        isPending={deleteMutation.isPending}
+        error={deleteMutation.error}
+        onConfirm={() => {
+          if (deleteTarget) deleteMutation.mutate({ id: deleteTarget.id, version: deleteTarget.version });
+        }}
+        onClose={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

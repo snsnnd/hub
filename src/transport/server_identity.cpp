@@ -26,7 +26,13 @@ if (path == "/api/v1/users" && method == drogon::Post) {
 if (path == "/api/v1/users" && method == drogon::Get) {
     const auto token = Token(request);
     const auto limit = Limit(request);
-    return JsonResponse(PageJson(application.ListUsers(token, limit, Cursor(request)), UserJson),
+    const auto& params = request->getParameters();
+    const auto q_it = params.find("q");
+    const std::string q = q_it != params.end() ? q_it->second : std::string{};
+    const auto inc_it = params.find("include_deleted");
+    const bool include_deleted = inc_it != params.end() &&
+        (inc_it->second == "1" || inc_it->second == "true");
+    return JsonResponse(PageJson(application.ListUsers(token, limit, Cursor(request), q, include_deleted), UserJson),
                         200, request_id);
 }
 if (path == "/api/v1/teams" && method == drogon::Post) {
@@ -41,7 +47,10 @@ if (path == "/api/v1/teams" && method == drogon::Post) {
 if (path == "/api/v1/teams" && method == drogon::Get) {
     const auto token = Token(request);
     const auto limit = Limit(request);
-    return JsonResponse(PageJson(application.ListTeams(token, limit, Cursor(request)), TeamJson),
+    const auto& params = request->getParameters();
+    const auto q_it = params.find("q");
+    const std::string q = q_it != params.end() ? q_it->second : std::string{};
+    return JsonResponse(PageJson(application.ListTeams(token, limit, Cursor(request), q), TeamJson),
                         200, request_id);
 }
 if (resource == "users" &&

@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { reposApi } from '../../api/endpoints';
 import { useRepoContext } from './RepoLayout';
-import { Button, ErrorAlert, StatusBadge } from '../../components/ui';
+import { Button, ConfirmDialog, ErrorAlert, StatusBadge } from '../../components/ui';
 
 export function RepoSettingsPage() {
   const { projectId = '' } = useParams();
@@ -16,6 +16,7 @@ export function RepoSettingsPage() {
   const [description, setDescription] = useState(repo.description);
   const [defaultBranch, setDefaultBranch] = useState(repo.default_branch);
   const [saved, setSaved] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const updateMutation = useMutation({
     mutationFn: () =>
@@ -45,6 +46,7 @@ export function RepoSettingsPage() {
   const deleteMutation = useMutation({
     mutationFn: () => reposApi.delete(repo.id, repo.version),
     onSuccess: () => {
+      setConfirmDelete(false);
       void qc.invalidateQueries({ queryKey: ['project-repos', projectId] });
       navigate(`/projects/${projectId}/repositories`);
     },
@@ -153,18 +155,14 @@ export function RepoSettingsPage() {
               <div>
                 <div className="text-xs font-medium text-[#991B1B]">软删除仓库</div>
                 <div className="text-[11px] text-[#8A8A84] mt-0.5">
-                  移入 trash/ 并立即返回 404，保留期满后物理清理
+                  移入回收站（trash/）并立即禁止访问；管理员可在回收站恢复，或通过 hub-admin repository purge 离线物理清理
                 </div>
               </div>
               <Button
                 size="sm"
                 variant="danger"
                 disabled={deleteMutation.isPending}
-                onClick={() => {
-                  if (window.confirm(`确认删除仓库 ${repo.name}？`)) {
-                    deleteMutation.mutate();
-                  }
-                }}
+                onClick={() => setConfirmDelete(true)}
               >
                 删除
               </Button>
@@ -172,6 +170,18 @@ export function RepoSettingsPage() {
           </div>
         )}
       </aside>
+
+      <ConfirmDialog
+        open={confirmDelete}
+        title={`软删除仓库：${repo.name}`}
+        description="仓库将移入回收站（trash/）并立即禁止 API 与 Git 访问，管理员可在回收站恢复，或通过 hub-admin 离线物理清理。"
+        confirmText={repo.slug}
+        confirmLabel="确认删除仓库"
+        isPending={deleteMutation.isPending}
+        error={deleteMutation.error}
+        onConfirm={() => deleteMutation.mutate()}
+        onClose={() => setConfirmDelete(false)}
+      />
     </div>
   );
 }

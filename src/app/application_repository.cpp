@@ -75,6 +75,18 @@ Page<Repository> Application::ListRepositories(const std::string& token, const s
     });
 }
 
+Page<Repository> Application::ListDeletedRepositories(const std::string& token, const std::string& project_id,
+                                                      int limit, const std::optional<std::string>& cursor) {
+    ValidateId(project_id);
+    const auto after = ListCursor(limit, cursor);
+    return impl_->database.WithConnection([&](sqlite3*) {
+        const auto actor = impl_->Authenticate(token);
+        impl_->RequireAccess(actor, project_id, "project.manage");
+        if (!impl_->projects.Find(project_id)) throw ApiError(404, "NOT_FOUND", "Project not found");
+        return MakePage(impl_->repositories.ListDeleted(project_id, after, limit + 1), limit);
+    });
+}
+
 Repository Application::GetRepository(const std::string& token, const std::string& id) {
     ValidateId(id);
     return impl_->database.WithConnection([&](sqlite3*) {
@@ -236,6 +248,39 @@ void Application::DeleteRepository(const std::string& token, const std::string& 
         impl_->git.RestoreFromTrash(id);
         throw;
     }
+}
+
+Repository Application::RecoverRepository(const std::string& token, const std::string& id,
+                                          std::int64_t expected_version) {
+    ValidateId(id);
+    const auto actor = impl_->Authenticate(token);
+    const auto repository = impl_->repositories.FindDeleted(id);
+    if (!repository || repository->state == "provisioning") {
+        throw ApiError(404, "NOT_FOUND", "Deleted repository not found");
+    }
+    impl_->RequireAccess(actor, repository->project_id, "project.manage");
+    MatchVersion(repository->version, expected_version);
+    impl_->git.RestoreFromTrash(id);
+    try {
+        impl_->database.Transaction([&] {
+            if (!impl_->repositories.ClearDeleted(id, expected_version)) {
+                throw ApiError(409, "VERSION_CONFLICT", "Resource changed; read the latest version");
+            }
+            impl_->database.AppendEvent({platform::NewId(), "RepositoryRecovered", id, expected_version + 1,
+                                         actor.id, platform::NowMs(), "{}"});
+        });
+    } catch (...) {
+        try {
+            impl_->git.MoveToTrash(id);
+        } catch (...) {}
+        throw;
+    }
+    auto recovered = *repository;
+    recovered.version = expected_version + 1;
+    try {
+        impl_->knowledge_index.Refresh(recovered);
+    } catch (...) {}
+    return recovered;
 }
 
 int Application::PurgeDeletedRepositories(std::int64_t cutoff_ms) {

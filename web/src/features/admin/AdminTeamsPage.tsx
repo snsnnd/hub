@@ -1,25 +1,54 @@
 import React, { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2, UserPlus } from 'lucide-react';
 import { adminApi } from '../../api/endpoints';
 import type { Team } from '../../api/types';
-import { Button, CopyButton, EmptyState, ErrorAlert, LoadingBlock, Modal } from '../../components/ui';
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  CopyButton,
+  EmptyState,
+  ErrorAlert,
+  LoadingBlock,
+  Modal,
+  SearchInput,
+  useDebouncedValue,
+} from '../../components/ui';
 
 export function AdminTeamsPage() {
   const qc = useQueryClient();
+  const [searchText, setSearchText] = useState('');
+  const debouncedQ = useDebouncedValue(searchText, 220);
+
   const [openCreate, setOpenCreate] = useState(false);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [memberUserId, setMemberUserId] = useState('');
+  const [memberRole, setMemberRole] = useState<'owner' | 'member'>('member');
+  const [deleteTeamTarget, setDeleteTeamTarget] = useState<Team | null>(null);
+  const [removeMemberTarget, setRemoveMemberTarget] = useState<{ userId: string; label: string } | null>(null);
 
   const teamsQuery = useQuery({
-    queryKey: ['admin-teams'],
-    queryFn: () => adminApi.listTeams(),
+    queryKey: ['admin-teams', debouncedQ],
+    queryFn: () => adminApi.listTeams({ q: debouncedQ }),
+    placeholderData: keepPreviousData,
   });
 
-  const teams = teamsQuery.data?.items ?? [];
+  const teams = useMemo(() => {
+    const raw = teamsQuery.data?.items ?? [];
+    const q = debouncedQ.trim().toLowerCase();
+    if (!q) return raw;
+    return raw.filter(
+      (t) =>
+        t.name.toLowerCase().includes(q) ||
+        (t.description || '').toLowerCase().includes(q) ||
+        t.id.toLowerCase().includes(q)
+    );
+  }, [teamsQuery.data?.items, debouncedQ]);
+
   const selectedTeam = useMemo(
     () => teams.find((t) => t.id === selectedId) ?? teams[0] ?? null,
     [teams, selectedId]
@@ -45,13 +74,14 @@ export function AdminTeamsPage() {
   const deleteMutation = useMutation({
     mutationFn: (t: Team) => adminApi.deleteTeam(t.id, t.version),
     onSuccess: () => {
+      setDeleteTeamTarget(null);
       void qc.invalidateQueries({ queryKey: ['admin-teams'] });
       setSelectedId(null);
     },
   });
 
   const addMemberMutation = useMutation({
-    mutationFn: () => adminApi.putTeamMember(selectedTeam!.id, memberUserId.trim(), selectedTeam!.version),
+    mutationFn: () => adminApi.putTeamMember(selectedTeam!.id, memberUserId.trim(), memberRole),
     onSuccess: () => {
       setMemberUserId('');
       void qc.invalidateQueries({ queryKey: ['admin-teams'] });
@@ -60,8 +90,9 @@ export function AdminTeamsPage() {
   });
 
   const removeMemberMutation = useMutation({
-    mutationFn: (userId: string) => adminApi.removeTeamMember(selectedTeam!.id, userId, selectedTeam!.version),
+    mutationFn: (userId: string) => adminApi.removeTeamMember(selectedTeam!.id, userId),
     onSuccess: () => {
+      setRemoveMemberTarget(null);
       void qc.invalidateQueries({ queryKey: ['admin-teams'] });
       void qc.invalidateQueries({ queryKey: ['admin-team-members', selectedTeam?.id] });
     },
@@ -69,17 +100,25 @@ export function AdminTeamsPage() {
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
-      <div className="px-6 py-3.5 border-b border-[#E8E8E5] flex items-center justify-between gap-4 bg-white">
+      <div className="px-6 py-3.5 border-b border-[#E8E8E5] flex flex-wrap items-center justify-between gap-3 bg-white">
         <div className="flex items-center gap-2.5">
           <h1 className="text-[15px] font-semibold text-[#161615]">团队成员</h1>
           {teamsQuery.data && (
             <span className="text-xs font-mono text-[#8A8A84] tabular-nums">{teams.length}</span>
           )}
         </div>
-        <Button size="sm" onClick={() => setOpenCreate(true)}>
-          <Plus className="w-3.5 h-3.5" />
-          新建团队
-        </Button>
+        <div className="flex items-center gap-2.5">
+          <SearchInput
+            value={searchText}
+            onChange={setSearchText}
+            placeholder="搜索团队名称或描述..."
+            className="w-56"
+          />
+          <Button size="sm" onClick={() => setOpenCreate(true)}>
+            <Plus className="w-3.5 h-3.5" />
+            新建团队
+          </Button>
+        </div>
       </div>
 
       {(teamsQuery.error || deleteMutation.error) && (
@@ -91,7 +130,19 @@ export function AdminTeamsPage() {
       {teamsQuery.isLoading ? (
         <LoadingBlock />
       ) : teams.length === 0 ? (
-        <EmptyState title="暂无团队" />
+        <div className="p-6">
+          <EmptyState
+            title={debouncedQ.trim() ? '未找到匹配的团队' : '暂无团队'}
+            description={debouncedQ.trim() ? '请尝试调整搜索关键词。' : undefined}
+            action={
+              debouncedQ.trim() ? (
+                <Button size="sm" variant="secondary" onClick={() => setSearchText('')}>
+                  清空搜索
+                </Button>
+              ) : undefined
+            }
+          />
+        </div>
       ) : (
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0">
           <div className="lg:col-span-5 lg:border-r border-[#E8E8E5] divide-y divide-[#E8E8E5] overflow-y-auto">
@@ -136,11 +187,7 @@ export function AdminTeamsPage() {
                     <Button
                       size="sm"
                       variant="danger"
-                      onClick={() => {
-                        if (window.confirm(`确认删除团队 ${selectedTeam.name}？`)) {
-                          deleteMutation.mutate(selectedTeam);
-                        }
-                      }}
+                      onClick={() => setDeleteTeamTarget(selectedTeam)}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       删除团队
@@ -163,6 +210,14 @@ export function AdminTeamsPage() {
                       placeholder="输入用户 UUID"
                       className="flex-1 min-w-[200px] h-8 px-3 border border-[#D4D4CF] rounded-xl text-xs font-mono focus:outline-none focus:border-[#0B63CE]"
                     />
+                    <select
+                      value={memberRole}
+                      onChange={(e) => setMemberRole(e.target.value as 'owner' | 'member')}
+                      className="h-8 px-2.5 border border-[#D4D4CF] rounded-xl text-xs bg-white"
+                    >
+                      <option value="member">member</option>
+                      <option value="owner">owner</option>
+                    </select>
                     <Button type="submit" size="sm" disabled={addMemberMutation.isPending}>
                       <UserPlus className="w-3.5 h-3.5" />
                       添加成员
@@ -177,15 +232,18 @@ export function AdminTeamsPage() {
                         <div className="px-4 py-6 text-center text-xs text-[#8A8A84]">该团队暂无成员</div>
                       ) : (
                         (membersQuery.data?.items || []).map((m) => (
-                          <div key={m.id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
-                            <span className="font-mono text-[#161615]">{m.username}</span>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => removeMemberMutation.mutate(m.id)}
-                            >
-                              <Trash2 className="w-3.5 h-3.5 text-[#C81E1E]" />
-                            </Button>
+                          <div key={m.user_id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
+                            <span className="font-mono text-[#161615]">{m.username || m.user_id}</span>
+                            <div className="flex items-center gap-2">
+                              <Badge tone={m.role === 'owner' ? 'blue' : 'slate'}>{m.role}</Badge>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => setRemoveMemberTarget({ userId: m.user_id, label: m.username || m.user_id })}
+                              >
+                                <Trash2 className="w-3.5 h-3.5 text-[#C81E1E]" />
+                              </Button>
+                            </div>
                           </div>
                         ))
                       )}
@@ -235,6 +293,32 @@ export function AdminTeamsPage() {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTeamTarget)}
+        title={`删除团队：${deleteTeamTarget?.name || ''}`}
+        description="删除团队将同时移除团队成员关系与关联的工程授权。"
+        confirmLabel="确认删除团队"
+        isPending={deleteMutation.isPending}
+        error={deleteMutation.error}
+        onConfirm={() => {
+          if (deleteTeamTarget) deleteMutation.mutate(deleteTeamTarget);
+        }}
+        onClose={() => setDeleteTeamTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(removeMemberTarget)}
+        title="移除团队成员"
+        description={`确认将成员 ${removeMemberTarget?.label || ''} 从当前团队移除？`}
+        confirmLabel="确认移除"
+        isPending={removeMemberMutation.isPending}
+        error={removeMemberMutation.error}
+        onConfirm={() => {
+          if (removeMemberTarget) removeMemberMutation.mutate(removeMemberTarget.userId);
+        }}
+        onClose={() => setRemoveMemberTarget(null)}
+      />
     </div>
   );
 }

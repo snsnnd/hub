@@ -1,4 +1,5 @@
 #include "deployment/store.hpp"
+#include <cctype>
 
 #include "platform/crypto.hpp"
 
@@ -141,13 +142,25 @@ std::optional<Environment> Store::FindEnvironmentBySlug(const std::string& proje
 }
 
 std::vector<Environment> Store::ListEnvironments(const std::string& project_id,
-                                                 const std::string& after, int count) {
+                                                 const std::string& after, int count,
+                                                 const std::string& q) {
     return database_.WithConnection([&](sqlite3* db) {
+        std::string lower;
+        lower.reserve(q.size());
+        for (unsigned char c : q) lower.push_back(static_cast<char>(std::tolower(c)));
+        const std::string pat = "%" + lower + "%";
         platform::Statement query(db, std::string("SELECT ") + kEnvironmentColumns +
-            " FROM platform_environments WHERE project_id=? AND id>? ORDER BY id LIMIT ?");
+            " FROM platform_environments WHERE project_id=? AND id>? "
+            "AND (?='' OR lower(name) LIKE ? OR lower(slug) LIKE ? OR lower(description) LIKE ? OR lower(target_platform) LIKE ?) "
+            "ORDER BY id LIMIT ?");
         query.Bind(1, project_id);
         query.Bind(2, after);
-        query.Bind(3, static_cast<std::int64_t>(count));
+        query.Bind(3, q);
+        query.Bind(4, pat);
+        query.Bind(5, pat);
+        query.Bind(6, pat);
+        query.Bind(7, pat);
+        query.Bind(8, static_cast<std::int64_t>(count));
         std::vector<Environment> environments;
         while (query.Step()) environments.push_back(ReadEnvironment(query));
         return environments;

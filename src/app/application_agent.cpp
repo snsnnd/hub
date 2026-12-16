@@ -157,7 +157,7 @@ CreatedAgentToken Application::RotateAgentToken(const std::string& token, const 
         const auto old = impl_->identities.FindAgentToken(id);
         if (!old || old->service_account_id != account_id) throw ApiError(404,"NOT_FOUND","Token not found");
         const auto now = platform::NowMs();
-        if (!account.active || old->revoked_at || old->expires_at <= now)
+        if (!account.active || old->revoked_at || (old->expires_at != 0 && old->expires_at <= now))
             throw ApiError(409,"TOKEN_NOT_ROTATABLE","Only active, unexpired tokens can be rotated");
         // Rotation replaces credentials, never expands authority or extends lifetime.
         created.token = *old;
@@ -203,7 +203,7 @@ CreatedAgentToken Application::CreateAgentToken(const std::string& token, const 
         if (!account || !account->active) throw ApiError(404,"NOT_FOUND","Active service account not found");
         const auto now = platform::NowMs();
         constexpr std::int64_t max_lifetime = 365LL*24*60*60*1000;
-        if (expires_at <= now || expires_at-now > max_lifetime) Invalid("expires_at must be in the future, at most 365 days");
+        if (expires_at != 0 && (expires_at <= now || expires_at-now > max_lifetime)) Invalid("expires_at must be 0 (permanent) or in the future, at most 365 days");
         const auto authorized = [&](const std::string& id) {
             const auto p = impl_->projects.Find(id);
             if (!p || p->state != "active" || impl_->identities.ServiceAccountCapabilities(account_id,id).empty())

@@ -52,7 +52,9 @@ public:
     explicit Store(platform::Database& database);
     void Insert(const Repository& repository);
     std::optional<Repository> Find(const std::string& id);
+    std::optional<Repository> FindDeleted(const std::string& id);
     std::vector<Repository> List(const std::string& project_id, const std::string& after, int count);
+    std::vector<Repository> ListDeleted(const std::string& project_id, const std::string& after, int count);
     std::vector<Repository> ListByState(const std::string& state);
     std::vector<Repository> ListSearchCandidates();
     void SetState(const std::string& id, const std::string& state);
@@ -60,6 +62,7 @@ public:
     bool SetLifecycle(const std::string& id, const std::string& from, const std::string& to,
                       std::int64_t expected_version);
     bool MarkDeleted(const std::string& id, std::int64_t deleted_at, std::int64_t expected_version);
+    bool ClearDeleted(const std::string& id, std::int64_t expected_version);
     std::vector<std::string> DeletedBefore(std::int64_t cutoff);
     void Purge(const std::string& id);
     void MarkReady(const std::string& id);

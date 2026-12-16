@@ -6,6 +6,7 @@ import type { AgentScope } from '../../api/types';
 import {
   Badge,
   Button,
+  ConfirmDialog,
   CopyButton,
   EmptyState,
   ErrorAlert,
@@ -41,7 +42,9 @@ export function AdminServiceAccountsPage() {
   const [scopes, setScopes] = useState<AgentScope[]>(['project.read', 'repository.read']);
   const [repoIdsInput, setRepoIdsInput] = useState('');
   const [expiresDays, setExpiresDays] = useState(30);
+  const [neverExpires, setNeverExpires] = useState(false);
   const [secretToken, setSecretToken] = useState<string | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<{ id: string; name: string } | null>(null);
 
   const saQuery = useQuery({
     queryKey: ['admin-service-accounts'],
@@ -81,7 +84,8 @@ export function AdminServiceAccountsPage() {
         name: tokenName.trim(),
         scopes,
         repository_ids: repoIds.length ? repoIds : undefined,
-        expires_in_days: Number(expiresDays),
+        expires_in_days: neverExpires ? 0 : Number(expiresDays),
+        never_expires: neverExpires,
       });
     },
     onSuccess: (created) => {
@@ -103,7 +107,10 @@ export function AdminServiceAccountsPage() {
 
   const deleteTokenMutation = useMutation({
     mutationFn: (tokenId: string) => adminApi.deleteAgentToken(selectedSa!.id, tokenId),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['admin-sa-tokens', selectedSa?.id] }),
+    onSuccess: () => {
+      setRevokeTarget(null);
+      void qc.invalidateQueries({ queryKey: ['admin-sa-tokens', selectedSa?.id] });
+    },
   });
 
   const toggleScope = (s: AgentScope) => {
@@ -213,7 +220,7 @@ export function AdminServiceAccountsPage() {
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                onClick={() => deleteTokenMutation.mutate(t.id)}
+                                onClick={() => setRevokeTarget({ id: t.id, name: t.name })}
                                 title="撤销删除"
                               >
                                 <Trash2 className="w-3.5 h-3.5 text-[#C81E1E]" />
@@ -229,7 +236,7 @@ export function AdminServiceAccountsPage() {
                           ))}
                         </div>
                         <div className="text-[11px] font-mono text-[#8A8A84] tabular-nums">
-                          过期时间：{formatTime(t.expires_at)}
+                          {t.expires_at ? `过期时间：${formatTime(t.expires_at)}` : '有效期：永久有效'}
                           {t.repository_ids.length > 0 && ` · 绑定仓库数：${t.repository_ids.length}`}
                         </div>
                       </div>
@@ -322,15 +329,26 @@ export function AdminServiceAccountsPage() {
               className="w-full h-9 px-3 border border-[#D4D4CF] rounded-xl text-xs font-mono focus:outline-none focus:border-[#0B63CE]"
             />
           </div>
-          <div>
-            <label className="block text-xs font-medium text-[#52524E] mb-1">有效期（天）</label>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="block text-xs font-medium text-[#52524E]">有效期（天）</label>
+              <label className="inline-flex items-center gap-1.5 text-xs text-[#161615] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={neverExpires}
+                  onChange={(e) => setNeverExpires(e.target.checked)}
+                />
+                永久有效（永不过期）
+              </label>
+            </div>
             <input
               type="number"
               min={1}
               max={365}
+              disabled={neverExpires}
               value={expiresDays}
               onChange={(e) => setExpiresDays(Number(e.target.value))}
-              className="w-full h-9 px-3 border border-[#D4D4CF] rounded-xl text-sm focus:outline-none focus:border-[#0B63CE]"
+              className="w-full h-9 px-3 border border-[#D4D4CF] rounded-xl text-sm focus:outline-none focus:border-[#0B63CE] disabled:bg-[#F7F7F6] disabled:text-[#8A8A84]"
             />
           </div>
           <div className="flex justify-end gap-2 pt-2">
@@ -343,6 +361,19 @@ export function AdminServiceAccountsPage() {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(revokeTarget)}
+        title={`撤销 Agent Token：${revokeTarget?.name || ''}`}
+        description="撤销后该令牌将立即失效，使用该令牌的自动化脚本或 Agent 将无法继续访问 Hub。"
+        confirmLabel="确认撤销"
+        isPending={deleteTokenMutation.isPending}
+        error={deleteTokenMutation.error}
+        onConfirm={() => {
+          if (revokeTarget) deleteTokenMutation.mutate(revokeTarget.id);
+        }}
+        onClose={() => setRevokeTarget(null)}
+      />
 
       <OneTimeSecretDialog
         open={Boolean(secretToken)}

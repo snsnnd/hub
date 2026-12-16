@@ -64,12 +64,13 @@ Project Application::GetProject(const std::string& token, const std::string& id)
 }
 
 ProjectPage Application::ListProjects(const std::string& token, int limit,
-                                      const std::optional<std::string>& cursor) {
+                                      const std::optional<std::string>& cursor,
+                                      const std::string& q) {
     const auto actor = impl_->AuthenticatePrincipal(token);
     if (limit < 1 || limit > 200) Invalid("Limit must be between 1 and 200");
     const auto after = DecodeCursor(cursor);
     ProjectPage page;
-    for (const auto& project : impl_->projects.ListAfter(after)) {
+    for (const auto& project : impl_->projects.ListAfter(after, q)) {
         const auto capabilities = impl_->Capabilities(actor, project.id);
         if (std::find(capabilities.begin(), capabilities.end(), "project.read") == capabilities.end()) {
             continue;
@@ -112,6 +113,40 @@ Project Application::UpdateProject(const std::string& token, const std::string& 
         impl_->Event("ProjectChanged", updated, actor);
     });
     return updated;
+}
+
+void Application::DeleteProject(const std::string& token, const std::string& id,
+                                std::int64_t expected_version) {
+    ValidateId(id);
+    ValidateVersion(expected_version);
+    impl_->database.Transaction([&] {
+        const auto actor = impl_->Authenticate(token);
+        impl_->RequireAccess(actor, id, "project.manage");
+        const auto current = impl_->projects.Find(id);
+        if (!current) throw ApiError(404, "NOT_FOUND", "Project not found");
+        if (current->version != expected_version) {
+            throw ApiError(409, "VERSION_CONFLICT", "Project changed; read the latest version");
+        }
+        if (!impl_->repositories.List(id, "", 1).empty()) {
+            throw ApiError(409, "PROJECT_NOT_EMPTY",
+                           "Delete all repositories in this project before deleting the project");
+        }
+        if (!impl_->repositories.ListDeleted(id, "", 1).empty()) {
+            throw ApiError(409, "PROJECT_NOT_EMPTY",
+                           "Recover or purge trashed repositories in this project before deleting the project");
+        }
+        if (!impl_->deployments.ListEnvironments(id, "", 1).empty()) {
+            throw ApiError(409, "PROJECT_NOT_EMPTY",
+                           "Delete all deployment environments in this project before deleting the project");
+        }
+        if (!impl_->projects.MarkDeleted(id, expected_version)) {
+            throw ApiError(409, "VERSION_CONFLICT", "Project changed; read the latest version");
+        }
+        auto deleted = *current;
+        deleted.state = "deleted";
+        ++deleted.version;
+        impl_->Event("ProjectDeleted", deleted, actor);
+    });
 }
 
 } // namespace hub

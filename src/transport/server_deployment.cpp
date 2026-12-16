@@ -62,9 +62,12 @@ std::optional<drogon::HttpResponsePtr> DispatchDeploymentRoutes(
         const auto token = Token(request);
         if (!IsUuid(id)) Invalid("Project id must be a UUID");
         if (method == drogon::Get) {
+            const auto& params = request->getParameters();
+            const auto q_it = params.find("q");
+            const std::string q = q_it != params.end() ? q_it->second : std::string{};
             return JsonResponse(
                 PageJson(application.ListProjectEnvironments(token, id, Limit(request),
-                                                             Cursor(request)),
+                                                             Cursor(request), q),
                          EnvironmentJson),
                 200, request_id);
         }

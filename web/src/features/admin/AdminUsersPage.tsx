@@ -1,36 +1,60 @@
 import React, { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { KeyRound, LogOut, Plus, Trash2 } from 'lucide-react';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Archive, KeyRound, LogOut, Plus, Trash2 } from 'lucide-react';
 import { adminApi } from '../../api/endpoints';
 import type { User } from '../../api/types';
 import {
   Badge,
   Button,
+  ConfirmDialog,
   CopyButton,
+  EmptyState,
   ErrorAlert,
   LoadingBlock,
   Modal,
+  SearchInput,
   StatusBadge,
   formatTime,
+  useDebouncedValue,
 } from '../../components/ui';
+
+function getUserState(u: User): 'ready' | 'disabled' | 'deleted' {
+  if (u.deleted) return 'deleted';
+  return u.active ? 'ready' : 'disabled';
+}
 
 export function AdminUsersPage() {
   const qc = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [searchText, setSearchText] = useState('');
+  const [showDeleted, setShowDeleted] = useState(false);
+  const debouncedQ = useDebouncedValue(searchText, 220);
+
   const [openCreate, setOpenCreate] = useState(false);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [isAdmin, setIsAdmin] = useState(false);
 
   const [resetTarget, setResetTarget] = useState<User | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
   const [resetPwd, setResetPwd] = useState('');
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['admin-users'],
-    queryFn: () => adminApi.listUsers(),
+    queryKey: ['admin-users', debouncedQ, showDeleted],
+    queryFn: () => adminApi.listUsers({ q: debouncedQ, includeDeleted: showDeleted }),
+    placeholderData: keepPreviousData,
   });
 
-  const users = data?.items ?? [];
+  const users = useMemo(() => {
+    const raw = data?.items ?? [];
+    const q = debouncedQ.trim().toLowerCase();
+    return raw.filter((u) => {
+      if (!showDeleted && u.deleted) return false;
+      if (!q) return true;
+      return u.username.toLowerCase().includes(q) || u.id.toLowerCase().includes(q);
+    });
+  }, [data?.items, debouncedQ, showDeleted]);
+
   const activeUser = useMemo(
     () => users.find((u) => u.id === selectedId) ?? users[0] ?? null,
     [users, selectedId]
@@ -74,20 +98,40 @@ export function AdminUsersPage() {
 
   const deleteMutation = useMutation({
     mutationFn: (u: User) => adminApi.deleteUser(u.id, u.version),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['admin-users'] }),
+    onSuccess: () => {
+      setDeleteTarget(null);
+      void qc.invalidateQueries({ queryKey: ['admin-users'] });
+    },
   });
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
-      <div className="px-6 py-3.5 border-b border-[#E8E8E5] flex items-center justify-between gap-4 bg-white">
+      <div className="px-6 py-3.5 border-b border-[#E8E8E5] flex flex-wrap items-center justify-between gap-3 bg-white">
         <div className="flex items-center gap-2.5">
           <h1 className="text-[15px] font-semibold text-[#161615]">用户账号</h1>
           {data && <span className="text-xs font-mono text-[#8A8A84] tabular-nums">{users.length}</span>}
         </div>
-        <Button size="sm" onClick={() => setOpenCreate(true)}>
-          <Plus className="w-3.5 h-3.5" />
-          新建用户
-        </Button>
+        <div className="flex flex-wrap items-center gap-3">
+          <SearchInput
+            value={searchText}
+            onChange={setSearchText}
+            placeholder="搜索用户名..."
+            className="w-52"
+          />
+          <label className="inline-flex items-center gap-1.5 text-xs text-[#52524E] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={showDeleted}
+              onChange={(e) => setShowDeleted(e.target.checked)}
+              className="rounded border-[#D4D4CF] text-[#18181B] focus:ring-[#0B63CE]"
+            />
+            <span>显示已删除</span>
+          </label>
+          <Button size="sm" onClick={() => setOpenCreate(true)}>
+            <Plus className="w-3.5 h-3.5" />
+            新建用户
+          </Button>
+        </div>
       </div>
 
       {(error || toggleActive.error || revokeMutation.error || deleteMutation.error) && (
@@ -98,6 +142,24 @@ export function AdminUsersPage() {
 
       {isLoading ? (
         <LoadingBlock />
+      ) : users.length === 0 ? (
+        <div className="p-6">
+          <EmptyState
+            title={debouncedQ.trim() ? '未找到匹配的账号' : '暂无可见账号'}
+            description={
+              debouncedQ.trim()
+                ? '请尝试更换用户名关键字，或勾选「显示已删除」查看历史注销账号。'
+                : '可点击右上角新建用户，或勾选「显示已删除」查看历史账号记录。'
+            }
+            action={
+              debouncedQ.trim() ? (
+                <Button size="sm" variant="secondary" onClick={() => setSearchText('')}>
+                  清空搜索
+                </Button>
+              ) : undefined
+            }
+          />
+        </div>
       ) : (
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0">
           <div className="lg:col-span-8 lg:border-r border-[#E8E8E5] overflow-x-auto">
@@ -113,12 +175,19 @@ export function AdminUsersPage() {
               <tbody className="divide-y divide-[#E8E8E5]">
                 {users.map((u) => {
                   const selected = activeUser?.id === u.id;
+                  const state = getUserState(u);
                   return (
                     <tr
                       key={u.id}
                       onClick={() => setSelectedId(u.id)}
                       className={`cursor-pointer transition-colors ${
-                        selected ? 'bg-[#F2F2EE]' : 'hover:bg-[#F7F7F6]'
+                        u.deleted
+                          ? selected
+                            ? 'bg-[#EFEFEC] opacity-75'
+                            : 'bg-[#F7F7F6]/60 opacity-60 hover:opacity-80'
+                          : selected
+                            ? 'bg-[#F2F2EE]'
+                            : 'hover:bg-[#F7F7F6]'
                       }`}
                     >
                       <td className="py-2.5 pl-6 pr-3">
@@ -128,14 +197,20 @@ export function AdminUsersPage() {
                               selected ? 'bg-[#0B63CE]' : 'bg-transparent'
                             }`}
                           />
-                          <span className="font-medium text-[#161615]">{u.username}</span>
+                          <span
+                            className={`font-medium ${
+                              u.deleted ? 'text-[#8A8A84] line-through' : 'text-[#161615]'
+                            }`}
+                          >
+                            {u.username}
+                          </span>
                         </div>
                       </td>
                       <td className="py-2.5 px-3">
                         {u.is_admin ? <Badge tone="blue">admin</Badge> : <Badge>member</Badge>}
                       </td>
                       <td className="py-2.5 px-3">
-                        <StatusBadge state={u.active ? 'ready' : 'disabled'} />
+                        <StatusBadge state={state} />
                       </td>
                       <td className="py-2.5 pl-3 pr-6 text-right font-mono text-xs text-[#8A8A84] tabular-nums whitespace-nowrap">
                         {formatTime(u.created_at)}
@@ -152,8 +227,14 @@ export function AdminUsersPage() {
               <>
                 <div className="space-y-4">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-base font-semibold text-[#161615]">{activeUser.username}</h3>
-                    <StatusBadge state={activeUser.active ? 'ready' : 'disabled'} />
+                    <h3
+                      className={`text-base font-semibold ${
+                        activeUser.deleted ? 'text-[#8A8A84] line-through' : 'text-[#161615]'
+                      }`}
+                    >
+                      {activeUser.username}
+                    </h3>
+                    <StatusBadge state={getUserState(activeUser)} />
                   </div>
 
                   <div className="border-t border-[#E8E8E5] pt-4 space-y-2 text-[11px] font-mono text-[#52524E]">
@@ -168,40 +249,51 @@ export function AdminUsersPage() {
                       <span className="text-[#8A8A84]">乐观锁版本</span>
                       <span className="tabular-nums">v{activeUser.version}</span>
                     </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#8A8A84]">创建时间</span>
+                      <span className="tabular-nums">{formatTime(activeUser.created_at)}</span>
+                    </div>
                   </div>
 
                   <div className="border-t border-[#E8E8E5] pt-4 space-y-2">
                     <div className="text-[11px] font-medium text-[#8A8A84]">账号治理</div>
-                    <div className="flex flex-wrap gap-2">
-                      <Button size="sm" variant="secondary" onClick={() => toggleActive.mutate(activeUser)}>
-                        {activeUser.active ? '停用账号' : '启用账号'}
-                      </Button>
-                      <Button size="sm" variant="secondary" onClick={() => setResetTarget(activeUser)}>
-                        <KeyRound className="w-3.5 h-3.5" />
-                        重置密码
-                      </Button>
-                      <Button size="sm" variant="secondary" onClick={() => revokeMutation.mutate(activeUser)}>
-                        <LogOut className="w-3.5 h-3.5" />
-                        撤销会话
-                      </Button>
-                    </div>
+                    {activeUser.deleted ? (
+                      <div className="flex items-start gap-2 px-3 py-2.5 rounded-xl bg-white border border-[#E5E5E1] text-xs text-[#52524E] leading-relaxed">
+                        <Archive className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#8A8A84]" />
+                        <span>
+                          该账号已软删除（密码、团队关系及授权已清除），历史记录仅供审计追溯，不可启用、重置密码、撤销会话或再次删除。
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        <Button size="sm" variant="secondary" onClick={() => toggleActive.mutate(activeUser)}>
+                          {activeUser.active ? '停用账号' : '启用账号'}
+                        </Button>
+                        <Button size="sm" variant="secondary" onClick={() => setResetTarget(activeUser)}>
+                          <KeyRound className="w-3.5 h-3.5" />
+                          重置密码
+                        </Button>
+                        <Button size="sm" variant="secondary" onClick={() => revokeMutation.mutate(activeUser)}>
+                          <LogOut className="w-3.5 h-3.5" />
+                          撤销会话
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 </div>
 
-                <div className="border-t border-[#E8E8E5] pt-4 flex justify-end">
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    onClick={() => {
-                      if (window.confirm(`确认软删除用户 ${activeUser.username}？`)) {
-                        deleteMutation.mutate(activeUser);
-                      }
-                    }}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    软删除用户
-                  </Button>
-                </div>
+                {!activeUser.deleted && (
+                  <div className="border-t border-[#E8E8E5] pt-4 flex justify-end">
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() => setDeleteTarget(activeUser)}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      软删除用户
+                    </Button>
+                  </div>
+                )}
               </>
             )}
           </aside>
@@ -287,6 +379,20 @@ export function AdminUsersPage() {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={`软删除用户：${deleteTarget?.username || ''}`}
+        description="软删除后将清除该用户的密码、团队成员关系及直接授权，且无法重新启用，仅保留历史记录用于审计追溯。"
+        confirmText={deleteTarget?.username}
+        confirmLabel="确认软删除"
+        isPending={deleteMutation.isPending}
+        error={deleteMutation.error}
+        onConfirm={() => {
+          if (deleteTarget) deleteMutation.mutate(deleteTarget);
+        }}
+        onClose={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

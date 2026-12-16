@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { AlertCircle, Check, Copy, Download, Loader2, ShieldAlert, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertCircle, Check, Copy, Download, Loader2, Search, ShieldAlert, X } from 'lucide-react';
 import { HubApiError } from '../api/client';
 
 export function Button({
@@ -70,6 +70,7 @@ export function StatusBadge({ state }: { state: string }) {
     cancelled: { label: 'canceled', dot: 'bg-[#8A8A84]', text: 'text-[#8A8A84]' },
     disabled: { label: 'disabled', dot: 'bg-[#8A8A84]', text: 'text-[#8A8A84]' },
     revoked: { label: 'revoked', dot: 'bg-[#8A8A84]', text: 'text-[#8A8A84]' },
+    deleted: { label: '已删除', dot: 'bg-[#52524E]', text: 'text-[#8A8A84] line-through' },
   };
   const item = map[state] || { label: state, dot: 'bg-[#8A8A84]', text: 'text-[#52524E]' };
   return (
@@ -171,22 +172,198 @@ export function Modal({
   );
 }
 
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (typeof window !== 'undefined' && window.isSecureContext && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback to execCommand below
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    textarea.style.top = '0';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export function CopyButton({ text, label = '复制' }: { text: string; label?: string }) {
-  const [copied, setCopied] = useState(false);
+  const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   return (
     <Button
       type="button"
       variant="secondary"
       size="sm"
-      onClick={() => {
-        void navigator.clipboard.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1800);
+      onClick={async () => {
+        const ok = await copyText(text);
+        setStatus(ok ? 'copied' : 'failed');
+        window.setTimeout(() => setStatus('idle'), 2000);
       }}
     >
-      {copied ? <Check className="w-3 h-3 text-[#15803D]" /> : <Copy className="w-3 h-3" />}
-      {copied ? '已复制' : label}
+      {status === 'copied' ? (
+        <Check className="w-3 h-3 text-[#15803D]" />
+      ) : status === 'failed' ? (
+        <AlertCircle className="w-3 h-3 text-[#BE123C]" />
+      ) : (
+        <Copy className="w-3 h-3" />
+      )}
+      {status === 'copied' ? '已复制' : status === 'failed' ? '复制失败' : label}
     </Button>
+  );
+}
+
+export function ConfirmDialog({
+  open,
+  title,
+  description,
+  confirmLabel = '确认删除',
+  cancelLabel = '取消',
+  danger = true,
+  confirmText,
+  confirmHint,
+  isPending = false,
+  error,
+  onConfirm,
+  onClose,
+}: {
+  open: boolean;
+  title: string;
+  description: React.ReactNode;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  confirmText?: string;
+  confirmHint?: string;
+  isPending?: boolean;
+  error?: unknown;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  const [typed, setTyped] = useState('');
+
+  useEffect(() => {
+    if (!open) setTyped('');
+  }, [open]);
+
+  const canConfirm = !confirmText || typed.trim() === confirmText;
+
+  return (
+    <Modal open={open} title={title} onClose={onClose}>
+      <div className="space-y-4">
+        <ErrorAlert error={error} />
+        <div className="text-xs text-[#52524E] leading-relaxed">{description}</div>
+        {confirmText && (
+          <div className="space-y-1.5">
+            <label className="block text-xs text-[#52524E]">
+              {confirmHint || (
+                <>
+                  请输入 <code className="px-1.5 py-0.5 bg-[#F3F3F1] rounded font-mono text-[#161615]">{confirmText}</code> 以确认操作：
+                </>
+              )}
+            </label>
+            <input
+              autoFocus
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+              placeholder={confirmText}
+              className="w-full h-9 px-3 border border-[#D4D4CF] rounded-xl text-sm font-mono focus:outline-none focus:border-[#0B63CE]"
+            />
+          </div>
+        )}
+        <div className="flex justify-end gap-2 pt-2">
+          <Button type="button" variant="secondary" disabled={isPending} onClick={onClose}>
+            {cancelLabel}
+          </Button>
+          <Button
+            type="button"
+            variant={danger ? 'danger' : 'primary'}
+            disabled={!canConfirm || isPending}
+            onClick={onConfirm}
+          >
+            {isPending ? '处理中...' : confirmLabel}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+export interface ContextMenuItem {
+  label: string;
+  onClick: () => void;
+  danger?: boolean;
+  dividerBefore?: boolean;
+}
+
+export function ContextMenu({
+  x,
+  y,
+  items,
+  onClose,
+}: {
+  x: number;
+  y: number;
+  items: ContextMenuItem[];
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const close = () => onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [onClose]);
+
+  const left = typeof window !== 'undefined' ? Math.min(x, window.innerWidth - 200) : x;
+  const top = typeof window !== 'undefined' ? Math.min(y, window.innerHeight - items.length * 36 - 16) : y;
+
+  return (
+    <div
+      style={{ left: Math.max(8, left), top: Math.max(8, top) }}
+      onClick={(e) => e.stopPropagation()}
+      className="fixed z-50 min-w-[176px] py-1.5 bg-white border border-[#E5E5E1] rounded-xl shadow-lg text-xs"
+    >
+      {items.map((item, idx) => (
+        <React.Fragment key={idx}>
+          {item.dividerBefore && <div className="my-1 border-t border-[#E8E8E5]" />}
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              item.onClick();
+            }}
+            className={`w-full px-3.5 py-1.5 text-left transition-colors ${
+              item.danger
+                ? 'text-[#BE123C] hover:bg-[#FFF1F2]'
+                : 'text-[#161615] hover:bg-[#F3F3F1]'
+            }`}
+          >
+            {item.label}
+          </button>
+        </React.Fragment>
+      ))}
+    </div>
   );
 }
 
@@ -278,4 +455,48 @@ export function formatTime(iso?: string | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(
     d.getMinutes()
   )}`;
+}
+
+export function useDebouncedValue<T>(value: T, delayMs = 220): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebounced(value), delayMs);
+    return () => window.clearTimeout(t);
+  }, [value, delayMs]);
+  return debounced;
+}
+
+export function SearchInput({
+  value,
+  onChange,
+  placeholder = '搜索...',
+  className = 'w-56',
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  className?: string;
+}) {
+  return (
+    <div className={`relative ${className}`}>
+      <Search className="w-3.5 h-3.5 text-[#8A8A84] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+      <input
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className="w-full h-8 pl-8 pr-7 bg-white border border-[#D4D4CF] rounded-xl text-xs text-[#161615] placeholder:text-[#8A8A84] focus:outline-none focus:border-[#0B63CE]"
+      />
+      {value && (
+        <button
+          type="button"
+          onClick={() => onChange('')}
+          aria-label="清空搜索"
+          className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-[#8A8A84] hover:text-[#161615]"
+        >
+          <X className="w-3 h-3" />
+        </button>
+      )}
+    </div>
+  );
 }

@@ -41,7 +41,8 @@ Json::Value AgentTokenJson(const AgentToken& token) {
     for (const auto& id : token.project_ids) body["project_ids"].append(id);
     body["repository_ids"] = Json::Value(Json::arrayValue);
     for (const auto& id : token.repository_ids) body["repository_ids"].append(id);
-    body["expires_at"] = platform::FormatTime(token.expires_at);
+    body["expires_at"] = token.expires_at ? Json::Value(platform::FormatTime(token.expires_at))
+                                      : Json::Value();
     body["revoked_at"] = token.revoked_at ? Json::Value(platform::FormatTime(token.revoked_at))
                                           : Json::Value();
     body["created_at"] = platform::FormatTime(token.created_at);

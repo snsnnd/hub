@@ -1,5 +1,6 @@
 #include "project/store.hpp"
 #include "platform/database.hpp"
+#include <cctype>
 
 namespace hub::project {
 namespace {
@@ -31,25 +32,37 @@ void Store::Insert(const Project& project) {
 std::optional<Project> Store::Find(const std::string& id) {
     return database_.WithConnection([&](sqlite3* db) -> std::optional<Project> {
         platform::Statement query(db,
-            "SELECT id,slug,name,description,state,version,created_at FROM project_projects WHERE id=?");
+            "SELECT id,slug,name,description,state,version,created_at FROM project_projects WHERE id=? AND state!='deleted'");
         query.Bind(1, id);
         if (!query.Step()) return std::nullopt;
         return ReadProject(query);
     });
 }
 
-std::vector<Project> Store::ListAfter(const std::optional<Cursor>& cursor) {
+std::vector<Project> Store::ListAfter(const std::optional<Cursor>& cursor, const std::string& q) {
     return database_.WithConnection([&](sqlite3* db) {
+        std::string lower;
+        lower.reserve(q.size());
+        for (unsigned char c : q) lower.push_back(static_cast<char>(std::tolower(c)));
+        const std::string pat = "%" + lower + "%";
         std::vector<Project> result;
         const auto sql = cursor
             ? "SELECT id,slug,name,description,state,version,created_at FROM project_projects "
-              "WHERE (created_at,id)>(?,?) ORDER BY created_at,id"
-            : "SELECT id,slug,name,description,state,version,created_at FROM project_projects ORDER BY created_at,id";
+              "WHERE state!='deleted' AND (created_at,id)>(?,?) AND (?='' OR lower(name) LIKE ? OR lower(slug) LIKE ? OR lower(description) LIKE ?) "
+              "ORDER BY created_at,id"
+            : "SELECT id,slug,name,description,state,version,created_at FROM project_projects "
+              "WHERE state!='deleted' AND (?='' OR lower(name) LIKE ? OR lower(slug) LIKE ? OR lower(description) LIKE ?) "
+              "ORDER BY created_at,id";
         platform::Statement query(db, sql);
+        int idx = 1;
         if (cursor) {
-            query.Bind(1, cursor->created_at);
-            query.Bind(2, cursor->id);
+            query.Bind(idx++, cursor->created_at);
+            query.Bind(idx++, cursor->id);
         }
+        query.Bind(idx++, q);
+        query.Bind(idx++, pat);
+        query.Bind(idx++, pat);
+        query.Bind(idx++, pat);
         while (query.Step()) result.push_back(ReadProject(query));
         return result;
     });
@@ -58,12 +71,23 @@ std::vector<Project> Store::ListAfter(const std::optional<Cursor>& cursor) {
 bool Store::Update(const Project& project, std::int64_t expected_version) {
     return database_.WithConnection([&](sqlite3* db) {
         platform::Statement query(db,
-            "UPDATE project_projects SET name=?,description=?,version=? WHERE id=? AND version=?");
+            "UPDATE project_projects SET name=?,description=?,version=? WHERE id=? AND version=? AND state!='deleted'");
         query.Bind(1, project.name);
         query.Bind(2, project.description);
         query.Bind(3, project.version);
         query.Bind(4, project.id);
         query.Bind(5, expected_version);
+        query.Step();
+        return sqlite3_changes(db) == 1;
+    });
+}
+
+bool Store::MarkDeleted(const std::string& id, std::int64_t expected_version) {
+    return database_.WithConnection([&](sqlite3* db) {
+        platform::Statement query(db,
+            "UPDATE project_projects SET state='deleted',version=version+1 WHERE id=? AND version=? AND state!='deleted'");
+        query.Bind(1, id);
+        query.Bind(2, expected_version);
         query.Step();
         return sqlite3_changes(db) == 1;
     });

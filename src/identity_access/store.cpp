@@ -2,6 +2,8 @@
 #include "platform/crypto.hpp"
 #include "platform/database.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <set>
 
 namespace hub::identity {
@@ -10,6 +12,13 @@ namespace {
 User ReadUser(platform::Statement& query) {
     return User{query.Text(0), query.Text(1), query.Int64(2) != 0, query.Int64(3),
                 query.Int64(4) != 0, query.Int64(5) != 0, query.Int64(6)};
+}
+
+std::string LikePattern(const std::string& q) {
+    std::string lower;
+    lower.reserve(q.size());
+    for (unsigned char c : q) lower.push_back(static_cast<char>(std::tolower(c)));
+    return "%" + lower + "%";
 }
 
 Team ReadTeam(platform::Statement& query) {
@@ -66,12 +75,18 @@ std::optional<User> Store::FindUser(const std::string& id) {
     return credentials ? std::optional<User>(credentials->user) : std::nullopt;
 }
 
-std::vector<User> Store::ListUsers(const std::string& after, int count) {
+std::vector<User> Store::ListUsers(const std::string& after, int count,
+                                   const std::string& q, bool include_deleted) {
     return database_.WithConnection([&](sqlite3* db) {
         platform::Statement query(db,
-            "SELECT id,username,is_admin,created_at,active,deleted,version FROM iam_users WHERE id>? ORDER BY id LIMIT ?");
+            "SELECT id,username,is_admin,created_at,active,deleted,version FROM iam_users "
+            "WHERE id>? AND (?=1 OR deleted=0) AND (?='' OR lower(username) LIKE ?) "
+            "ORDER BY id LIMIT ?");
         query.Bind(1, after);
-        query.Bind(2, static_cast<std::int64_t>(count));
+        query.Bind(2, static_cast<std::int64_t>(include_deleted ? 1 : 0));
+        query.Bind(3, q);
+        query.Bind(4, LikePattern(q));
+        query.Bind(5, static_cast<std::int64_t>(count));
         std::vector<User> users;
         while (query.Step()) users.push_back(ReadUser(query));
         return users;
@@ -189,12 +204,19 @@ std::optional<Team> Store::FindTeam(const std::string& id) {
     });
 }
 
-std::vector<Team> Store::ListTeams(const std::string& after, int count) {
+std::vector<Team> Store::ListTeams(const std::string& after, int count,
+                                   const std::string& q) {
     return database_.WithConnection([&](sqlite3* db) {
+        const auto pat = LikePattern(q);
         platform::Statement query(db,
-            "SELECT id,name,description,version,created_at FROM iam_teams WHERE id>? ORDER BY id LIMIT ?");
+            "SELECT id,name,description,version,created_at FROM iam_teams "
+            "WHERE id>? AND (?='' OR lower(name) LIKE ? OR lower(description) LIKE ?) "
+            "ORDER BY id LIMIT ?");
         query.Bind(1, after);
-        query.Bind(2, static_cast<std::int64_t>(count));
+        query.Bind(2, q);
+        query.Bind(3, pat);
+        query.Bind(4, pat);
+        query.Bind(5, static_cast<std::int64_t>(count));
         std::vector<Team> teams;
         while (query.Step()) teams.push_back(ReadTeam(query));
         return teams;

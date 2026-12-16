@@ -320,7 +320,8 @@ Environment Application::CreateEnvironment(const std::string& token, const std::
 
 Page<Environment> Application::ListProjectEnvironments(const std::string& token,
                                                        const std::string& project_id, int limit,
-                                                       const std::optional<std::string>& cursor) {
+                                                       const std::optional<std::string>& cursor,
+                                                       const std::string& q) {
     ValidateId(project_id);
     const auto after = ListCursor(limit, cursor);
     return impl_->database.WithConnection([&](sqlite3*) {
@@ -329,7 +330,7 @@ Page<Environment> Application::ListProjectEnvironments(const std::string& token,
         if (!impl_->projects.Find(project_id)) {
             throw ApiError(404, "NOT_FOUND", "Project not found");
         }
-        return MakePage(impl_->deployments.ListEnvironments(project_id, after, limit + 1), limit);
+        return MakePage(impl_->deployments.ListEnvironments(project_id, after, limit + 1, q), limit);
     });
 }
 

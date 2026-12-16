@@ -40,6 +40,7 @@ import type {
   SshCaInfo,
   SshCertificate,
   Team,
+  TeamMember,
   TreeListing,
   User,
 } from './types';
@@ -62,13 +63,15 @@ export const authApi = {
 };
 
 export const projectsApi = {
-  list: (cursor?: string, limit = 50) =>
-    apiFetch<Page<Project>>(`/api/v1/projects${buildQuery({ cursor, limit })}`),
+  list: (cursor?: string, limit = 50, q?: string) =>
+    apiFetch<Page<Project>>(`/api/v1/projects${buildQuery({ cursor, limit, q: q?.trim() || undefined })}`),
   get: (id: string) => apiFetch<Project>(`/api/v1/projects/${id}`),
   create: (body: { slug: string; name: string; description: string }) =>
     apiFetch<Project>('/api/v1/projects', { method: 'POST', body }),
   update: (id: string, version: number, body: { name?: string; description?: string }) =>
     apiFetch<Project>(`/api/v1/projects/${id}`, { method: 'PATCH', version, body }),
+  delete: (id: string, version: number) =>
+    apiFetch<void>(`/api/v1/projects/${id}`, { method: 'DELETE', version, responseType: 'void' }),
   capabilities: (id: string) => apiFetch<Capabilities>(`/api/v1/projects/${id}/capabilities`),
   listGrants: (id: string, cursor?: string) =>
     apiFetch<Page<Grant>>(`/api/v1/projects/${id}/grants${buildQuery({ cursor })}`),
@@ -81,8 +84,10 @@ export const projectsApi = {
 };
 
 export const reposApi = {
-  list: (projectId: string, cursor?: string) =>
-    apiFetch<Page<Repository>>(`/api/v1/projects/${projectId}/repositories${buildQuery({ cursor })}`),
+  list: (projectId: string, cursor?: string, deleted?: boolean) =>
+    apiFetch<Page<Repository>>(
+      `/api/v1/projects/${projectId}/repositories${buildQuery({ cursor, deleted: deleted ? 'true' : undefined })}`
+    ),
   create: (
     projectId: string,
     body: { slug: string; name: string; description?: string; default_branch?: string }
@@ -99,6 +104,8 @@ export const reposApi = {
     apiFetch<Repository>(`/api/v1/repositories/${repoId}/restore`, { method: 'POST', version }),
   delete: (repoId: string, version: number) =>
     apiFetch<void>(`/api/v1/repositories/${repoId}`, { method: 'DELETE', version, responseType: 'void' }),
+  recover: (repoId: string, version: number) =>
+    apiFetch<Repository>(`/api/v1/repositories/${repoId}/recover`, { method: 'POST', version }),
   listRefs: (repoId: string) => apiFetch<{ items: GitRef[] }>(`/api/v1/repositories/${repoId}/refs`),
   createRef: (repoId: string, body: { name: string; oid: string }) =>
     apiFetch<GitRef>(`/api/v1/repositories/${repoId}/refs`, { method: 'POST', body }),
@@ -394,8 +401,10 @@ export const releasesApi = {
 };
 
 export const environmentsApi = {
-  list: (projectId: string, cursor?: string) =>
-    apiFetch<Page<Environment>>(`/api/v1/projects/${projectId}/environments${buildQuery({ cursor })}`),
+  list: (projectId: string, cursor?: string, q?: string) =>
+    apiFetch<Page<Environment>>(
+      `/api/v1/projects/${projectId}/environments${buildQuery({ cursor, q: q?.trim() || undefined })}`
+    ),
   create: (
     projectId: string,
     body: {
@@ -466,8 +475,18 @@ export const sshApi = {
 };
 
 export const adminApi = {
-  listUsers: (cursor?: string) => apiFetch<Page<User>>(`/api/v1/users${buildQuery({ cursor })}`),
-  createUser: (body: { username: string; password: string }) =>
+  listUsers: (opts?: { cursor?: string; q?: string; includeDeleted?: boolean } | string) => {
+    const params =
+      typeof opts === 'string'
+        ? { cursor: opts }
+        : {
+            cursor: opts?.cursor,
+            q: opts?.q?.trim() || undefined,
+            include_deleted: opts?.includeDeleted ? 'true' : undefined,
+          };
+    return apiFetch<Page<User>>(`/api/v1/users${buildQuery(params)}`);
+  },
+  createUser: (body: { username: string; password: string; is_admin?: boolean }) =>
     apiFetch<User>('/api/v1/users', { method: 'POST', body }),
   updateUser: (id: string, version: number, body: { username?: string; is_admin?: boolean; active?: boolean }) =>
     apiFetch<User>(`/api/v1/users/${id}`, { method: 'PATCH', version, body }),
@@ -478,7 +497,16 @@ export const adminApi = {
   revokeUserSessions: (id: string, version: number) =>
     apiFetch<User>(`/api/v1/users/${id}/sessions/revoke`, { method: 'POST', version }),
 
-  listTeams: (cursor?: string) => apiFetch<Page<Team>>(`/api/v1/teams${buildQuery({ cursor })}`),
+  listTeams: (opts?: { cursor?: string; q?: string } | string) => {
+    const params =
+      typeof opts === 'string'
+        ? { cursor: opts }
+        : {
+            cursor: opts?.cursor,
+            q: opts?.q?.trim() || undefined,
+          };
+    return apiFetch<Page<Team>>(`/api/v1/teams${buildQuery(params)}`);
+  },
   createTeam: (body: { name: string; description?: string }) =>
     apiFetch<Team>('/api/v1/teams', { method: 'POST', body }),
   updateTeam: (id: string, version: number, body: { name?: string; description?: string }) =>
@@ -486,11 +514,11 @@ export const adminApi = {
   deleteTeam: (id: string, version: number) =>
     apiFetch<void>(`/api/v1/teams/${id}`, { method: 'DELETE', version, responseType: 'void' }),
   listTeamMembers: (teamId: string) =>
-    apiFetch<Page<User>>(`/api/v1/teams/${teamId}/members`),
-  putTeamMember: (teamId: string, userId: string, version: number) =>
-    apiFetch<Team>(`/api/v1/teams/${teamId}/members/${userId}`, { method: 'PUT', version }),
-  removeTeamMember: (teamId: string, userId: string, version: number) =>
-    apiFetch<Team>(`/api/v1/teams/${teamId}/members/${userId}`, { method: 'DELETE', version }),
+    apiFetch<{ items: TeamMember[] }>(`/api/v1/teams/${teamId}/members`),
+  putTeamMember: (teamId: string, userId: string, role: 'owner' | 'member') =>
+    apiFetch<TeamMember>(`/api/v1/teams/${teamId}/members/${userId}`, { method: 'PUT', body: { role } }),
+  removeTeamMember: (teamId: string, userId: string) =>
+    apiFetch<void>(`/api/v1/teams/${teamId}/members/${userId}`, { method: 'DELETE', responseType: 'void' }),
 
   listServiceAccounts: (cursor?: string) =>
     apiFetch<Page<ServiceAccount>>(`/api/v1/service-accounts${buildQuery({ cursor })}`),
@@ -508,6 +536,7 @@ export const adminApi = {
       project_ids?: string[];
       repository_ids?: string[];
       expires_in_days?: number;
+      never_expires?: boolean;
     }
   ) => apiFetch<CreatedAgentToken>(`/api/v1/service-accounts/${saId}/tokens`, { method: 'POST', body }),
   rotateAgentToken: (saId: string, tokenId: string, version: number) =>

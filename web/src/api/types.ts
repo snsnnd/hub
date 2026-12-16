@@ -438,7 +438,7 @@ export interface AgentToken {
   scopes: AgentScope[];
   project_ids: string[];
   repository_ids: string[];
-  expires_at: string;
+  expires_at: string | null;
   revoked_at: string | null;
   created_at: string;
 }

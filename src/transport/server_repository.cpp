@@ -195,7 +195,7 @@ if (resource == "repositories" && parts.size() == 4 &&
                           RepositoryJson, 200, request_id);
 }
 if (resource == "repositories" && parts.size() == 5 &&
-    (parts[4] == "archive" || parts[4] == "restore") && method == drogon::Post) {
+    (parts[4] == "archive" || parts[4] == "restore" || parts[4] == "recover") && method == drogon::Post) {
     const auto token = Token(request);
     if (!IsUuid(id)) {
         Invalid("Repository id must be a UUID");
@@ -203,6 +203,10 @@ if (resource == "repositories" && parts.size() == 5 &&
     const auto version = Version(request);
     if (parts[4] == "archive") {
         return EntityResponse(application.ArchiveRepository(token, id, version), RepositoryJson,
+                              200, request_id);
+    }
+    if (parts[4] == "recover") {
+        return EntityResponse(application.RecoverRepository(token, id, version), RepositoryJson,
                               200, request_id);
     }
     return EntityResponse(application.RestoreRepository(token, id, version), RepositoryJson,
@@ -216,9 +220,14 @@ if (resource == "projects" && parts.size() == 5 && parts[4] == "repositories" &&
     }
     if (method == drogon::Get) {
         const auto limit = Limit(request);
-        return JsonResponse(PageJson(application.ListRepositories(token, id, limit, Cursor(request)),
-                                     RepositoryJson),
-                            200, request_id);
+        const auto& params = request->getParameters();
+        const auto del_it = params.find("deleted");
+        const bool show_deleted = del_it != params.end() &&
+            (del_it->second == "1" || del_it->second == "true");
+        auto page = show_deleted
+            ? application.ListDeletedRepositories(token, id, limit, Cursor(request))
+            : application.ListRepositories(token, id, limit, Cursor(request));
+        return JsonResponse(PageJson(std::move(page), RepositoryJson), 200, request_id);
     }
     const auto body = ParseObject(request, {"slug", "name", "description", "default_branch"});
     const auto repository = application.CreateRepository(

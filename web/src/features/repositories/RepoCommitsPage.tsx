@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { GitCommitHorizontal, GitCompare, X } from 'lucide-react';
 import { reposApi } from '../../api/endpoints';
@@ -18,9 +18,22 @@ export function RepoCommitsPage() {
     queryFn: () => reposApi.listRefs(repo.id),
   });
 
+  const allRefs = useMemo(() => refsQuery.data?.items || [], [refsQuery.data]);
+  const branches = useMemo(() => allRefs.filter((r) => r.type === 'branch'), [allRefs]);
+  const refExists = useMemo(() => allRefs.some((r) => r.name === selectedRef), [allRefs, selectedRef]);
+
+  useEffect(() => {
+    if (refsQuery.isSuccess && allRefs.length > 0 && !refExists) {
+      const fallback = branches[0]?.name || allRefs[0].name;
+      setSelectedRef(fallback);
+      setSelectedOid(null);
+    }
+  }, [refsQuery.isSuccess, allRefs, branches, refExists]);
+
   const commitsQuery = useQuery({
     queryKey: ['repo-commits', repo.id, selectedRef],
     queryFn: () => reposApi.commits(repo.id, selectedRef),
+    enabled: refsQuery.isSuccess && refExists,
   });
 
   const detailQuery = useQuery({
@@ -43,17 +56,22 @@ export function RepoCommitsPage() {
           <span className="text-[11px] font-medium text-[#8A8A84]">分支/标签</span>
           <select
             value={selectedRef}
+            disabled={allRefs.length === 0}
             onChange={(e) => {
               setSelectedRef(e.target.value);
               setSelectedOid(null);
             }}
-            className="h-7 px-2.5 bg-white border border-[#D4D4CF] rounded-xl text-xs font-mono text-[#161615] focus:outline-none focus:border-[#0B63CE]"
+            className="h-7 px-2.5 bg-white border border-[#D4D4CF] rounded-xl text-xs font-mono text-[#161615] focus:outline-none focus:border-[#0B63CE] disabled:bg-[#F7F7F6] disabled:text-[#8A8A84]"
           >
-            {(refsQuery.data?.items || []).map((r) => (
-              <option key={r.name} value={r.name}>
-                {r.name}
-              </option>
-            ))}
+            {allRefs.length > 0 ? (
+              allRefs.map((r) => (
+                <option key={r.name} value={r.name}>
+                  {r.name}
+                </option>
+              ))
+            ) : (
+              <option value="">（空仓库，暂无分支）</option>
+            )}
           </select>
         </div>
 
@@ -79,7 +97,7 @@ export function RepoCommitsPage() {
             placeholder="Head ref / OID"
             className="w-40 h-7 px-2.5 bg-white border border-[#D4D4CF] rounded-xl text-xs font-mono focus:outline-none focus:border-[#0B63CE]"
           />
-          <Button type="submit" size="sm" variant="secondary">
+          <Button type="submit" size="sm" variant="secondary" disabled={allRefs.length === 0}>
             <GitCompare className="w-3.5 h-3.5" />
             两点 Diff
           </Button>
@@ -120,16 +138,25 @@ export function RepoCommitsPage() {
         </div>
       )}
 
-      {commitsQuery.error && (
+      {(refsQuery.error || commitsQuery.error) && (
         <div className="px-6 pt-4">
-          <ErrorAlert error={commitsQuery.error} />
+          <ErrorAlert error={refsQuery.error || commitsQuery.error} />
         </div>
       )}
 
-      {commitsQuery.isLoading ? (
+      {refsQuery.isLoading || (refExists && commitsQuery.isLoading) ? (
         <LoadingBlock />
+      ) : allRefs.length === 0 ? (
+        <div className="p-6">
+          <EmptyState
+            title="暂无提交记录"
+            description="当前为空仓库，尚未创建任何分支或提交。可在「代码」页新建文件提交，或通过 Git push 推送初始提交。"
+          />
+        </div>
       ) : !commitsQuery.data || commitsQuery.data.items.length === 0 ? (
-        <EmptyState title="暂无提交记录" />
+        <div className="p-6">
+          <EmptyState title="暂无提交记录" />
+        </div>
       ) : (
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0">
           {/* Left Commit List (5 cols) */}

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ArrowRight, Plus } from 'lucide-react';
 import { environmentsApi } from '../../api/endpoints';
 import { useProjectContext } from '../projects/ProjectLayout';
@@ -11,7 +11,9 @@ import {
   ErrorAlert,
   LoadingBlock,
   Modal,
+  SearchInput,
   StatusBadge,
+  useDebouncedValue,
 } from '../../components/ui';
 
 function parseLabels(input: string): Record<string, string> {
@@ -32,6 +34,9 @@ export function EnvironmentsListPage() {
   const qc = useQueryClient();
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [searchText, setSearchText] = useState('');
+  const debouncedQ = useDebouncedValue(searchText, 220);
+
   const [openCreate, setOpenCreate] = useState(false);
   const [slug, setSlug] = useState('');
   const [name, setName] = useState('');
@@ -40,11 +45,27 @@ export function EnvironmentsListPage() {
   const [labelsInput, setLabelsInput] = useState('');
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['project-envs', projectId],
-    queryFn: () => environmentsApi.list(projectId),
+    queryKey: ['project-envs', projectId, debouncedQ],
+    queryFn: () => environmentsApi.list(projectId, undefined, debouncedQ),
+    placeholderData: keepPreviousData,
   });
 
-  const envs = data?.items ?? [];
+  const envs = useMemo(() => {
+    const raw = data?.items ?? [];
+    const q = debouncedQ.trim().toLowerCase();
+    if (!q) return raw;
+    return raw.filter(
+      (e) =>
+        e.name.toLowerCase().includes(q) ||
+        e.slug.toLowerCase().includes(q) ||
+        (e.description || '').toLowerCase().includes(q) ||
+        (e.target_platform || '').toLowerCase().includes(q) ||
+        Object.entries(e.target_labels).some(([key, value]) =>
+          `${key}=${value}`.toLowerCase().includes(q)
+        )
+    );
+  }, [data?.items, debouncedQ]);
+
   const activeEnv = useMemo(
     () => envs.find((e) => e.id === selectedId) ?? envs[0] ?? null,
     [envs, selectedId]
@@ -75,17 +96,25 @@ export function EnvironmentsListPage() {
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
-      <div className="px-6 py-3 border-b border-[#E8E8E5] flex items-center justify-between gap-4 bg-white">
+      <div className="px-6 py-3 border-b border-[#E8E8E5] flex flex-wrap items-center justify-between gap-3 bg-white">
         <div className="flex items-center gap-2.5">
           <h2 className="text-sm font-semibold text-[#161615]">部署环境</h2>
           {data && <span className="text-xs font-mono text-[#8A8A84] tabular-nums">{envs.length}</span>}
         </div>
-        {can('project.manage') && (
-          <Button size="sm" onClick={() => setOpenCreate(true)}>
-            <Plus className="w-3.5 h-3.5" />
-            新建环境
-          </Button>
-        )}
+        <div className="flex items-center gap-2.5">
+          <SearchInput
+            value={searchText}
+            onChange={setSearchText}
+            placeholder="搜索环境 / 工控机、平台或标签..."
+            className="w-60"
+          />
+          {can('project.manage') && (
+            <Button size="sm" onClick={() => setOpenCreate(true)}>
+              <Plus className="w-3.5 h-3.5" />
+              新建环境
+            </Button>
+          )}
+        </div>
       </div>
 
       {error && (
@@ -97,7 +126,23 @@ export function EnvironmentsListPage() {
       {isLoading ? (
         <LoadingBlock />
       ) : envs.length === 0 ? (
-        <EmptyState title="暂无部署环境" description="创建 staging / production 环境，绑定目标 Runner 平台与标签。" />
+        <div className="p-6">
+          <EmptyState
+            title={debouncedQ.trim() ? '未找到匹配的部署环境' : '暂无部署环境'}
+            description={
+              debouncedQ.trim()
+                ? '请尝试更换环境名、Slug、目标平台或标签关键字。'
+                : '创建 staging / production 环境，绑定目标 Runner 平台与标签。'
+            }
+            action={
+              debouncedQ.trim() ? (
+                <Button size="sm" variant="secondary" onClick={() => setSearchText('')}>
+                  清空搜索
+                </Button>
+              ) : undefined
+            }
+          />
+        </div>
       ) : (
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0">
           <div className="lg:col-span-8 lg:border-r border-[#E8E8E5] overflow-x-auto">

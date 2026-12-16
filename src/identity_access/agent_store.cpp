@@ -84,7 +84,7 @@ std::optional<AgentToken> Store::FindAgentToken(const std::string& id) {
 }
 std::optional<AgentToken> Store::AuthenticateAgentToken(const std::string& digest, std::int64_t now) {
     return database_.WithConnection([&](sqlite3* db) -> std::optional<AgentToken> {
-        platform::Statement q(db, "SELECT t.id,t.service_account_id,t.name,t.expires_at,t.revoked_at,t.created_at FROM iam_agent_tokens t JOIN iam_service_accounts a ON a.id=t.service_account_id WHERE t.token_hash=? AND t.expires_at>? AND t.revoked_at=0 AND a.active=1");
+        platform::Statement q(db, "SELECT t.id,t.service_account_id,t.name,t.expires_at,t.revoked_at,t.created_at FROM iam_agent_tokens t JOIN iam_service_accounts a ON a.id=t.service_account_id WHERE t.token_hash=? AND (t.expires_at=0 OR t.expires_at>?) AND t.revoked_at=0 AND a.active=1");
         q.Bind(1,digest); q.Bind(2,now);
         if (q.Step()) return ReadToken(db,q);
         return std::nullopt;

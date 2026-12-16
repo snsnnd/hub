@@ -8,6 +8,7 @@ import { useProjectContext } from './ProjectLayout';
 import {
   Badge,
   Button,
+  ConfirmDialog,
   CopyButton,
   EmptyState,
   ErrorAlert,
@@ -28,6 +29,7 @@ export function ProjectMembersPage() {
   const [subjectType, setSubjectType] = useState<'user' | 'team' | 'service_account'>('user');
   const [subjectId, setSubjectId] = useState('');
   const [role, setRole] = useState<ProjectRole>('developer');
+  const [revokeTarget, setRevokeTarget] = useState<{ id: string; version: number; subjectId: string; role: string } | null>(null);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['project-grants', projectId],
@@ -54,6 +56,7 @@ export function ProjectMembersPage() {
   const delMutation = useMutation({
     mutationFn: ({ id, version }: { id: string; version: number }) => projectsApi.deleteGrant(id, version),
     onSuccess: () => {
+      setRevokeTarget(null);
       void qc.invalidateQueries({ queryKey: ['project-grants', projectId] });
     },
   });
@@ -167,7 +170,7 @@ export function ProjectMembersPage() {
                       variant="danger"
                       size="sm"
                       disabled={delMutation.isPending}
-                      onClick={() => delMutation.mutate({ id: activeGrant.id, version: activeGrant.version })}
+                      onClick={() => setRevokeTarget({ id: activeGrant.id, version: activeGrant.version, subjectId: activeGrant.subject_id, role: activeGrant.role })}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       撤销授权
@@ -235,6 +238,19 @@ export function ProjectMembersPage() {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(revokeTarget)}
+        title="撤销工程授权"
+        description={`确认撤销主体 ${revokeTarget?.subjectId || ''} 的 ${revokeTarget?.role || ''} 角色授权？`}
+        confirmLabel="确认撤销"
+        isPending={delMutation.isPending}
+        error={delMutation.error}
+        onConfirm={() => {
+          if (revokeTarget) delMutation.mutate({ id: revokeTarget.id, version: revokeTarget.version });
+        }}
+        onClose={() => setRevokeTarget(null)}
+      />
     </div>
   );
 }
