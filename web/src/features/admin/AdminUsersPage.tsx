@@ -104,6 +104,20 @@ export function AdminUsersPage() {
     },
   });
 
+  const restoreMutation = useMutation({
+    mutationFn: (u: User) => adminApi.restoreUser(u.id, u.version),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['admin-users'] }),
+  });
+
+  const purgeMutation = useMutation({
+    mutationFn: (u: User) => adminApi.permanentDeleteUser(u.id),
+    onSuccess: () => {
+      setDeleteTarget(null);
+      setSelectedId(null);
+      void qc.invalidateQueries({ queryKey: ['admin-users'] });
+    },
+  });
+
   return (
     <div className="flex-1 flex flex-col min-h-0">
       <div className="px-6 py-3.5 border-b border-[#E8E8E5] flex flex-wrap items-center justify-between gap-3 bg-white">
@@ -258,11 +272,14 @@ export function AdminUsersPage() {
                   <div className="border-t border-[#E8E8E5] pt-4 space-y-2">
                     <div className="text-[11px] font-medium text-[#8A8A84]">账号治理</div>
                     {activeUser.deleted ? (
-                      <div className="flex items-start gap-2 px-3 py-2.5 rounded-xl bg-white border border-[#E5E5E1] text-xs text-[#52524E] leading-relaxed">
-                        <Archive className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#8A8A84]" />
-                        <span>
-                          该账号已软删除（密码、团队关系及授权已清除），历史记录仅供审计追溯，不可启用、重置密码、撤销会话或再次删除。
-                        </span>
+                      <div className="space-y-2">
+                        <div className="flex items-start gap-2 px-3 py-2.5 rounded-xl bg-white border border-[#E5E5E1] text-xs text-[#52524E] leading-relaxed">
+                          <Archive className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#8A8A84]" />
+                          <span>账号已软删除；恢复后保持停用，管理员需要重置密码并显式启用。</span>
+                        </div>
+                        <Button size="sm" variant="secondary" onClick={() => restoreMutation.mutate(activeUser)}>
+                          恢复用户
+                        </Button>
                       </div>
                     ) : (
                       <div className="flex flex-wrap gap-2">
@@ -282,18 +299,12 @@ export function AdminUsersPage() {
                   </div>
                 </div>
 
-                {!activeUser.deleted && (
-                  <div className="border-t border-[#E8E8E5] pt-4 flex justify-end">
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      onClick={() => setDeleteTarget(activeUser)}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      软删除用户
-                    </Button>
-                  </div>
-                )}
+                <div className="border-t border-[#E8E8E5] pt-4 flex justify-end">
+                  <Button size="sm" variant="danger" onClick={() => setDeleteTarget(activeUser)}>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {activeUser.deleted ? '永久删除用户' : '软删除用户'}
+                  </Button>
+                </div>
               </>
             )}
           </aside>
@@ -382,14 +393,14 @@ export function AdminUsersPage() {
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title={`软删除用户：${deleteTarget?.username || ''}`}
-        description="软删除后将清除该用户的密码、团队成员关系及直接授权，且无法重新启用，仅保留历史记录用于审计追溯。"
+        title={`${deleteTarget?.deleted ? '永久删除' : '软删除'}用户：${deleteTarget?.username || ''}`}
+        description={deleteTarget?.deleted ? '永久删除后无法恢复；用户名将可重新使用。' : '软删除后将清除密码、团队关系和直接授权，可从已删除列表恢复为停用状态。'}
         confirmText={deleteTarget?.username}
-        confirmLabel="确认软删除"
-        isPending={deleteMutation.isPending}
-        error={deleteMutation.error}
+        confirmLabel={deleteTarget?.deleted ? '确认永久删除' : '确认软删除'}
+        isPending={deleteMutation.isPending || purgeMutation.isPending}
+        error={deleteMutation.error || purgeMutation.error}
         onConfirm={() => {
-          if (deleteTarget) deleteMutation.mutate(deleteTarget);
+          if (deleteTarget) (deleteTarget.deleted ? purgeMutation : deleteMutation).mutate(deleteTarget);
         }}
         onClose={() => setDeleteTarget(null)}
       />

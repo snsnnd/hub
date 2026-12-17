@@ -285,6 +285,15 @@ void Store::UpdateRunner(const JobRunner& runner) {
     });
 }
 
+bool Store::PurgeRunner(const std::string& id) {
+    return database_.WithConnection([&](sqlite3* db) {
+        platform::Statement query(db, "DELETE FROM job_runners WHERE id=? AND status='disabled'");
+        query.Bind(1, id);
+        query.Step();
+        return sqlite3_changes(db) == 1;
+    });
+}
+
 void Store::SetRunnerCredential(const std::string& id, const std::string& digest) {
     database_.WithConnection([&](sqlite3* db) {
         platform::Statement query(db, "UPDATE job_runners SET credential_hash=? WHERE id=?");

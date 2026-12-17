@@ -134,6 +134,31 @@ JobRunner Application::UpdateJobRunner(const std::string& token, const std::stri
     return runner;
 }
 
+JobRunner Application::RestoreJobRunner(const std::string& token, const std::string& id,
+    std::int64_t version) {
+    ValidateId(id); ValidateVersion(version);
+    return UpdateJobRunner(token, id, version, std::nullopt, std::nullopt, std::nullopt,
+                           std::nullopt, std::optional<std::string>("ready"));
+}
+
+void Application::PurgeJobRunner(const std::string& token, const std::string& id) {
+    ValidateId(id);
+    impl_->database.Transaction([&] {
+        const auto actor = impl_->RequireAdmin(token);
+        const auto existing = impl_->jobs.FindRunner(id);
+        if (!existing || existing->status != "disabled") {
+            throw ApiError(404, "NOT_FOUND", "Disabled runner not found");
+        }
+        if (!impl_->jobs.ListActiveAttempts(id, "", 1, platform::NowMs()).empty()) {
+            throw ApiError(409, "RUNNER_BUSY", "Runner still has active attempts");
+        }
+        if (!impl_->jobs.PurgeRunner(id)) {
+            throw ApiError(409, "VERSION_CONFLICT", "Runner changed; read the latest version");
+        }
+        impl_->IdentityEvent("JobRunnerPurged", id, existing->version + 1, actor);
+    });
+}
+
 CreatedJobRunner Application::RotateJobRunnerCredential(const std::string& token,
     const std::string& id, std::int64_t version) {
     ValidateId(id); ValidateVersion(version);

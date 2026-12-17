@@ -32,6 +32,9 @@ public:
     ServiceAccount UpdateServiceAccount(const std::string& token, const std::string& id,
         std::int64_t version, const std::optional<std::string>& name,
         const std::optional<std::string>& description, const std::optional<bool>& active);
+    ServiceAccount RestoreServiceAccount(const std::string& token, const std::string& id,
+                                         std::int64_t version);
+    void PurgeServiceAccount(const std::string& token, const std::string& id);
     ServiceAccount RevokeAllAgentTokens(const std::string& token, const std::string& id,
                                        std::int64_t version);
     CreatedAgentToken RotateAgentToken(const std::string& token, const std::string& account_id,
@@ -58,6 +61,8 @@ public:
                     const std::optional<std::string>& username,
                     const std::optional<bool>& is_admin, const std::optional<bool>& active);
     void DeleteUser(const std::string& token, const std::string& id, std::int64_t version);
+    User RestoreUser(const std::string& token, const std::string& id, std::int64_t version);
+    void PurgeUser(const std::string& token, const std::string& id);
     void ChangePassword(const std::string& token, const std::string& current_password,
                         const std::string& new_password);
     User ResetPassword(const std::string& token, const std::string& id,
@@ -85,13 +90,16 @@ public:
     Project GetProject(const std::string& token, const std::string& id);
     ProjectPage ListProjects(const std::string& token, int limit,
                              const std::optional<std::string>& cursor,
-                             const std::string& q = "");
+                             const std::string& q = "", bool deleted = false);
     Project UpdateProject(const std::string& token, const std::string& id,
                           std::int64_t expected_version,
                           const std::optional<std::string>& name,
                           const std::optional<std::string>& description);
     void DeleteProject(const std::string& token, const std::string& id,
                        std::int64_t expected_version);
+    Project RestoreProject(const std::string& token, const std::string& id,
+                           std::int64_t expected_version);
+    void PurgeProject(const std::string& token, const std::string& id);
     Repository CreateRepository(const std::string& token, const std::string& project_id,
                                 const std::string& slug, const std::string& name,
                                 const std::string& description, const std::string& default_branch);
@@ -159,6 +167,8 @@ public:
         const std::optional<std::string>& name, const std::optional<std::string>& platform,
         const std::optional<std::string>& labels_json, const std::optional<std::int64_t>& max_concurrency,
         const std::optional<std::string>& status);
+    JobRunner RestoreJobRunner(const std::string& token, const std::string& id, std::int64_t version);
+    void PurgeJobRunner(const std::string& token, const std::string& id);
     CreatedJobRunner RotateJobRunnerCredential(const std::string& token, const std::string& id,
                                                std::int64_t version);
     Page<JobAttempt> ListRunnerAttempts(const std::string& token, const std::string& id,
@@ -277,11 +287,15 @@ public:
                                         const std::string& content_type,
                                         std::int64_t expected_size);
     Page<Attachment> ListAttachments(const std::string& token, const std::string& repository_id,
-                                     int limit, const std::optional<std::string>& cursor);
+                                     int limit, const std::optional<std::string>& cursor,
+                                     bool deleted = false);
     Attachment GetAttachment(const std::string& token, const std::string& id);
     AttachmentContent OpenAttachmentContent(const std::string& token, const std::string& id);
     void DeleteAttachment(const std::string& token, const std::string& id,
                           std::int64_t expected_version);
+    Attachment RestoreAttachment(const std::string& token, const std::string& id,
+                                 std::int64_t expected_version);
+    void PurgeAttachment(const std::string& token, const std::string& id);
     int PurgeDeletedAttachments(std::int64_t cutoff_ms);
     Readiness Ready();
     Page<AuditEvent> ListAudit(const std::string& token, const AuditQuery& query);

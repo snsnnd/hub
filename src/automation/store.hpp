@@ -20,6 +20,7 @@ public:
     std::vector<JobRunner> ListRunners(const std::string& after, int count);
     void TouchRunner(const std::string& id, std::int64_t now);
     void UpdateRunner(const JobRunner& runner);
+    bool PurgeRunner(const std::string& id);
     void SetRunnerCredential(const std::string& id, const std::string& digest);
     std::vector<JobAttempt> ListActiveAttempts(const std::string& runner_id,
         const std::string& after, int count, std::int64_t now);

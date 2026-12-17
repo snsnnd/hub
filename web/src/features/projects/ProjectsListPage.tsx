@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { ArrowUpRight, FolderGit2, Plus, Server, Settings, Users } from 'lucide-react';
+import { ArrowUpRight, FolderGit2, Plus, RotateCcw, Server, Settings, Trash2, Users } from 'lucide-react';
 import { projectsApi } from '../../api/endpoints';
 import type { Project } from '../../api/types';
 import {
   Button,
+  ConfirmDialog,
   ContextMenu,
   EmptyState,
   ErrorAlert,
@@ -23,6 +24,8 @@ export function ProjectsListPage() {
   const navigate = useNavigate();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [searchText, setSearchText] = useState('');
+  const [showTrash, setShowTrash] = useState(false);
+  const [purgeTarget, setPurgeTarget] = useState<Project | null>(null);
   const debouncedQ = useDebouncedValue(searchText, 220);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; project: Project } | null>(null);
 
@@ -39,9 +42,9 @@ export function ProjectsListPage() {
     hasNextPage,
     isFetchingNextPage,
   } = useInfiniteQuery({
-    queryKey: ['projects', debouncedQ],
+    queryKey: ['projects', debouncedQ, showTrash],
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) => projectsApi.list(pageParam, 50, debouncedQ),
+    queryFn: ({ pageParam }) => projectsApi.list(pageParam, 50, debouncedQ, showTrash),
     getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
   });
 
@@ -54,6 +57,20 @@ export function ProjectsListPage() {
       setSlug('');
       setName('');
       setDescription('');
+    },
+  });
+
+  const restoreMutation = useMutation({
+    mutationFn: (project: Project) => projectsApi.restore(project.id, project.version),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['projects'] }),
+  });
+
+  const purgeMutation = useMutation({
+    mutationFn: (project: Project) => projectsApi.permanentDelete(project.id),
+    onSuccess: () => {
+      setPurgeTarget(null);
+      setSelectedId(null);
+      void qc.invalidateQueries({ queryKey: ['projects'] });
     },
   });
 
@@ -86,7 +103,11 @@ export function ProjectsListPage() {
             placeholder="搜索工程名称、Slug 或描述..."
             className="w-60"
           />
-          <Button size="sm" onClick={() => setOpenCreate(true)}>
+          <label className="inline-flex items-center gap-1.5 text-xs text-[#52524E]">
+            <input type="checkbox" checked={showTrash} onChange={(e) => setShowTrash(e.target.checked)} />
+            工程回收站
+          </label>
+          <Button size="sm" onClick={() => setOpenCreate(true)} disabled={showTrash}>
             <Plus className="w-3.5 h-3.5" />
             新建工程
           </Button>
@@ -218,21 +239,23 @@ export function ProjectsListPage() {
 
                 <div className="border-t border-[#E8E8E5] pt-4 space-y-1.5">
                   <div className="text-[11px] font-medium text-[#8A8A84] mb-2">工作区直达</div>
-                  {[
+                  {showTrash ? (
+                    <div className="flex gap-2">
+                      <Button size="sm" variant="secondary" onClick={() => restoreMutation.mutate(activeProject)}>
+                        <RotateCcw className="w-3.5 h-3.5" />恢复工程
+                      </Button>
+                      <Button size="sm" variant="danger" onClick={() => setPurgeTarget(activeProject)}>
+                        <Trash2 className="w-3.5 h-3.5" />永久删除
+                      </Button>
+                    </div>
+                  ) : [
                     { to: `/projects/${activeProject.id}/repositories`, label: 'Git 仓库与代码', icon: FolderGit2 },
                     { to: `/projects/${activeProject.id}/environments`, label: '部署环境与 SSH 证书', icon: Server },
                     { to: `/projects/${activeProject.id}/members`, label: '成员与角色授权', icon: Users },
                     { to: `/projects/${activeProject.id}/settings`, label: '工程元数据设置', icon: Settings },
                   ].map(({ to, label, icon: Icon }) => (
-                    <Link
-                      key={to}
-                      to={to}
-                      className="flex items-center justify-between px-3 py-2 rounded-xl bg-white border border-[#E8E8E5] hover:border-[#0B63CE] text-[13px] text-[#161615] transition-colors"
-                    >
-                      <span className="flex items-center gap-2">
-                        <Icon className="w-4 h-4 text-[#52524E]" />
-                        {label}
-                      </span>
+                    <Link key={to} to={to} className="flex items-center justify-between px-3 py-2 rounded-xl bg-white border border-[#E8E8E5] hover:border-[#0B63CE] text-[13px] text-[#161615] transition-colors">
+                      <span className="flex items-center gap-2"><Icon className="w-4 h-4 text-[#52524E]" />{label}</span>
                       <ArrowUpRight className="w-3.5 h-3.5 text-[#8A8A84]" />
                     </Link>
                   ))}
@@ -334,6 +357,17 @@ export function ProjectsListPage() {
           </div>
         </form>
       </Modal>
+      <ConfirmDialog
+        open={Boolean(purgeTarget)}
+        title={`永久删除工程：${purgeTarget?.name || ''}`}
+        description="永久删除后无法恢复，工程 Slug 将可重新使用。"
+        confirmText={purgeTarget?.slug}
+        confirmLabel="确认永久删除"
+        isPending={purgeMutation.isPending}
+        error={purgeMutation.error}
+        onConfirm={() => purgeTarget && purgeMutation.mutate(purgeTarget)}
+        onClose={() => setPurgeTarget(null)}
+      />
     </div>
   );
 }

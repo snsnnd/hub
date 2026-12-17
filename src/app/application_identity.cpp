@@ -277,6 +277,40 @@ void Application::DeleteUser(const std::string& token, const std::string& id, st
     });
 }
 
+User Application::RestoreUser(const std::string& token, const std::string& id, std::int64_t version) {
+    ValidateId(id);
+    ValidateVersion(version);
+    User restored;
+    impl_->database.Transaction([&] {
+        const auto actor = impl_->RequireAdmin(token);
+        const auto current = impl_->identities.FindUser(id);
+        if (!current || !current->deleted) throw ApiError(404, "NOT_FOUND", "Deleted user not found");
+        MatchVersion(current->version, version);
+        restored = *current;
+        restored.deleted = false;
+        restored.active = false;
+        ++restored.version;
+        if (!impl_->identities.RestoreUser(id, version)) {
+            throw ApiError(409, "VERSION_CONFLICT", "User changed; read the latest version");
+        }
+        impl_->IdentityEvent("UserRestored", id, restored.version, actor);
+    });
+    return restored;
+}
+
+void Application::PurgeUser(const std::string& token, const std::string& id) {
+    ValidateId(id);
+    impl_->database.Transaction([&] {
+        const auto actor = impl_->RequireAdmin(token);
+        const auto current = impl_->identities.FindUser(id);
+        if (!current || !current->deleted) throw ApiError(404, "NOT_FOUND", "Deleted user not found");
+        if (!impl_->identities.PurgeUser(id)) {
+            throw ApiError(409, "VERSION_CONFLICT", "User changed; read the latest version");
+        }
+        impl_->IdentityEvent("UserPurged", id, current->version + 1, actor);
+    });
+}
+
 void Application::ChangePassword(const std::string& token, const std::string& current_password,
                                  const std::string& new_password) {
     const auto actor = impl_->Authenticate(token);

@@ -183,6 +183,26 @@ void Store::DeleteUserRelations(const std::string& user_id) {
     });
 }
 
+bool Store::RestoreUser(const std::string& id, std::int64_t expected_version) {
+    return database_.WithConnection([&](sqlite3* db) {
+        platform::Statement query(db,
+            "UPDATE iam_users SET deleted=0,active=0,version=version+1 WHERE id=? AND deleted=1 AND version=?");
+        query.Bind(1, id);
+        query.Bind(2, expected_version);
+        query.Step();
+        return sqlite3_changes(db) == 1;
+    });
+}
+
+bool Store::PurgeUser(const std::string& id) {
+    return database_.WithConnection([&](sqlite3* db) {
+        platform::Statement query(db, "DELETE FROM iam_users WHERE id=? AND deleted=1");
+        query.Bind(1, id);
+        query.Step();
+        return sqlite3_changes(db) == 1;
+    });
+}
+
 void Store::InsertTeam(const Team& team) {
     database_.WithConnection([&](sqlite3* db) {
         platform::Statement query(db, "INSERT INTO iam_teams(id,name,description,version,created_at) VALUES(?,?,?,?,?)");

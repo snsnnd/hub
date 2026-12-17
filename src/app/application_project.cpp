@@ -65,12 +65,12 @@ Project Application::GetProject(const std::string& token, const std::string& id)
 
 ProjectPage Application::ListProjects(const std::string& token, int limit,
                                       const std::optional<std::string>& cursor,
-                                      const std::string& q) {
+                                      const std::string& q, bool deleted) {
     const auto actor = impl_->AuthenticatePrincipal(token);
     if (limit < 1 || limit > 200) Invalid("Limit must be between 1 and 200");
     const auto after = DecodeCursor(cursor);
     ProjectPage page;
-    for (const auto& project : impl_->projects.ListAfter(after, q)) {
+    for (const auto& project : impl_->projects.ListAfter(after, q, deleted)) {
         const auto capabilities = impl_->Capabilities(actor, project.id);
         if (std::find(capabilities.begin(), capabilities.end(), "project.read") == capabilities.end()) {
             continue;
@@ -146,6 +146,51 @@ void Application::DeleteProject(const std::string& token, const std::string& id,
         deleted.state = "deleted";
         ++deleted.version;
         impl_->Event("ProjectDeleted", deleted, actor);
+    });
+}
+Project Application::RestoreProject(const std::string& token, const std::string& id,
+                                     std::int64_t expected_version) {
+    ValidateId(id);
+    ValidateVersion(expected_version);
+    Project restored;
+    impl_->database.Transaction([&] {
+        const auto actor = impl_->Authenticate(token);
+        impl_->RequireAccess(actor, id, "project.manage");
+        const auto current = impl_->projects.FindDeleted(id);
+        if (!current) throw ApiError(404, "NOT_FOUND", "Deleted project not found");
+        if (current->version != expected_version) {
+            throw ApiError(409, "VERSION_CONFLICT", "Project changed; read the latest version");
+        }
+        restored = *current;
+        restored.state = "active";
+        ++restored.version;
+        if (!impl_->projects.Restore(id, expected_version)) {
+            throw ApiError(409, "VERSION_CONFLICT", "Project changed; read the latest version");
+        }
+        impl_->Event("ProjectRestored", restored, actor);
+    });
+    return restored;
+}
+
+void Application::PurgeProject(const std::string& token, const std::string& id) {
+    ValidateId(id);
+    impl_->database.Transaction([&] {
+        const auto actor = impl_->Authenticate(token);
+        impl_->RequireAccess(actor, id, "project.manage");
+        const auto current = impl_->projects.FindDeleted(id);
+        if (!current) throw ApiError(404, "NOT_FOUND", "Deleted project not found");
+        if (!impl_->repositories.List(id, "", 1).empty() ||
+            !impl_->repositories.ListDeleted(id, "", 1).empty() ||
+            !impl_->deployments.ListEnvironments(id, "", 1).empty()) {
+            throw ApiError(409, "PROJECT_NOT_EMPTY", "Remove all project resources before permanent deletion");
+        }
+        if (!impl_->projects.Purge(id)) {
+            throw ApiError(409, "VERSION_CONFLICT", "Project changed; read the latest version");
+        }
+        auto deleted = *current;
+        deleted.state = "purged";
+        ++deleted.version;
+        impl_->Event("ProjectPurged", deleted, actor);
     });
 }
 

@@ -161,7 +161,8 @@ Attachment Application::CreateAttachment(const std::string& token, const std::st
 }
 
 Page<Attachment> Application::ListAttachments(const std::string& token, const std::string& repository_id,
-                                               int limit, const std::optional<std::string>& cursor) {
+                                               int limit, const std::optional<std::string>& cursor,
+                                               bool deleted) {
     ValidateId(repository_id);
     const auto after = ListCursor(limit, cursor);
     return impl_->database.WithConnection([&](sqlite3*) {
@@ -170,8 +171,10 @@ Page<Attachment> Application::ListAttachments(const std::string& token, const st
         if (!repository || repository->state == "provisioning") {
             throw ApiError(404, "NOT_FOUND", "Repository not found");
         }
-        impl_->RequireAttachmentAccess(actor, *repository, "attachment.read");
-        return MakePage(impl_->attachments.List(repository_id, after, limit + 1), limit);
+        if (deleted && actor.agent) throw ApiError(403, "PERMISSION_DENIED", "Attachment trash requires a human");
+        if (deleted) impl_->RequireAccess(actor, repository->project_id, "project.manage");
+        else impl_->RequireAttachmentAccess(actor, *repository, "attachment.read");
+        return MakePage(impl_->attachments.List(repository_id, after, limit + 1, deleted), limit);
     });
 }
 
@@ -205,6 +208,49 @@ void Application::DeleteAttachment(const std::string& token, const std::string& 
         const auto& context = platform::CurrentRequestContext();
         impl_->database.AppendAudit({0, platform::NewId(), context.request_id, context.actor_id,
             "AttachmentDeleted", "success", id, platform::NowMs()});
+    });
+}
+
+Attachment Application::RestoreAttachment(const std::string& token, const std::string& id,
+                                            std::int64_t expected_version) {
+    ValidateId(id); ValidateVersion(expected_version);
+    Attachment restored;
+    impl_->database.Transaction([&] {
+        const auto actor = impl_->Authenticate(token);
+        const auto current = impl_->attachments.FindDeleted(id);
+        if (!current) throw ApiError(404, "NOT_FOUND", "Deleted attachment not found");
+        MatchVersion(current->version, expected_version);
+        const auto repository = impl_->repositories.Find(current->repository_id);
+        if (!repository) throw ApiError(404, "NOT_FOUND", "Repository not found");
+        impl_->RequireAccess(actor, repository->project_id, "project.manage");
+        restored = *current;
+        restored.state = "ready";
+        restored.deleted_at = 0;
+        ++restored.version;
+        if (!impl_->attachments.Restore(id, expected_version)) {
+            throw ApiError(409, "VERSION_CONFLICT", "Resource changed; read the latest version");
+        }
+        impl_->database.AppendAudit({0, platform::NewId(), platform::CurrentRequestContext().request_id,
+            actor.id, "AttachmentRestored", "success", id, platform::NowMs()});
+    });
+    return restored;
+}
+
+void Application::PurgeAttachment(const std::string& token, const std::string& id) {
+    ValidateId(id);
+    impl_->database.Transaction([&] {
+        const auto actor = impl_->Authenticate(token);
+        const auto current = impl_->attachments.FindDeleted(id);
+        if (!current) throw ApiError(404, "NOT_FOUND", "Deleted attachment not found");
+        const auto repository = impl_->repositories.Find(current->repository_id);
+        if (!repository) throw ApiError(404, "NOT_FOUND", "Repository not found");
+        impl_->RequireAccess(actor, repository->project_id, "project.manage");
+        impl_->objects.Remove(current->object_key);
+        if (!impl_->attachments.Purge(id)) {
+            throw ApiError(409, "VERSION_CONFLICT", "Resource changed; read the latest version");
+        }
+        impl_->database.AppendAudit({0, platform::NewId(), platform::CurrentRequestContext().request_id,
+            actor.id, "AttachmentPurged", "success", id, platform::NowMs()});
     });
 }
 

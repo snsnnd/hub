@@ -66,7 +66,7 @@ if (path == "/api/v1/projects" && method == drogon::Post) {
 }
 if (path == "/api/v1/projects" && method == drogon::Get) {
     const auto token = Token(request);
-    const int limit = Limit(request, {"q"});
+    const int limit = Limit(request, {"q", "deleted"});
     std::optional<std::string> cursor;
     const auto& parameters = request->getParameters();
     if (const auto iterator = parameters.find("cursor"); iterator != parameters.end()) {
@@ -77,10 +77,36 @@ if (path == "/api/v1/projects" && method == drogon::Get) {
     }
     const auto q_it = parameters.find("q");
     const std::string q = q_it != parameters.end() ? q_it->second : std::string{};
-    return JsonResponse(PageJson(application.ListProjects(token, limit, cursor, q), ProjectJson), 200, request_id);
+    const auto deleted_it = parameters.find("deleted");
+    if (deleted_it != parameters.end() && deleted_it->second != "true" && deleted_it->second != "false") {
+        Invalid("deleted must be true or false");
+    }
+    const bool deleted = deleted_it != parameters.end() && deleted_it->second == "true";
+    return JsonResponse(PageJson(application.ListProjects(token, limit, cursor, q, deleted), ProjectJson), 200, request_id);
 }
 constexpr std::string_view project_prefix = "/api/v1/projects/";
-if (path.compare(0, project_prefix.size(), project_prefix) == 0 &&
+    if (path.compare(0, project_prefix.size(), project_prefix) == 0) {
+        const auto suffix = path.substr(project_prefix.size());
+        const auto restore_suffix = suffix.find("/restore");
+        const auto permanent_suffix = suffix.find("/permanent");
+        if ((restore_suffix != std::string::npos || permanent_suffix != std::string::npos) &&
+            ((restore_suffix != std::string::npos && restore_suffix + 8 == suffix.size()) ||
+             (permanent_suffix != std::string::npos && permanent_suffix + 10 == suffix.size()))) {
+            const auto split = restore_suffix != std::string::npos ? restore_suffix : permanent_suffix;
+            const auto id = suffix.substr(0, split);
+            const auto token = Token(request);
+            if (!IsUuid(id)) Invalid("Project id must be a UUID");
+            if (restore_suffix != std::string::npos && method == drogon::Post) {
+                return EntityResponse(application.RestoreProject(token, id, Version(request)), ProjectJson, 200,
+                                      request_id);
+            }
+            if (permanent_suffix != std::string::npos && method == drogon::Delete) {
+                application.PurgeProject(token, id);
+                return NoContent(request_id);
+            }
+        }
+    }
+    if (path.compare(0, project_prefix.size(), project_prefix) == 0 &&
     (method == drogon::Get || method == drogon::Patch || method == drogon::Delete)) {
     const auto id = path.substr(project_prefix.size());
     if (!id.empty() && id.find('/') == std::string::npos) {

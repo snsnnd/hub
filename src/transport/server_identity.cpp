@@ -59,7 +59,9 @@ if (path == "/api/v1/teams" && method == drogon::Get) {
 }
 if (resource == "users" &&
     ((parts.size() == 4 && (method == drogon::Get || method == drogon::Patch || method == drogon::Delete)) ||
-     (parts.size() == 5 && parts[4] == "password" && method == drogon::Post) ||
+     (parts.size() == 5 && (parts[4] == "password" || parts[4] == "restore") &&
+      ((parts[4] == "password" && method == drogon::Post) || (parts[4] == "restore" && method == drogon::Post))) ||
+     (parts.size() == 5 && parts[4] == "permanent" && method == drogon::Delete) ||
      (parts.size() == 6 && parts[4] == "sessions" && parts[5] == "revoke" && method == drogon::Post))) {
     const auto token = Token(request);
     if (!IsUuid(id)) {
@@ -69,6 +71,13 @@ if (resource == "users" &&
         return EntityResponse(application.GetUser(token, id), UserJson, 200, request_id);
     }
     const auto version = Version(request);
+    if (parts.size() == 5 && parts[4] == "restore") {
+        return EntityResponse(application.RestoreUser(token, id, version), UserJson, 200, request_id);
+    }
+    if (parts.size() == 5 && parts[4] == "permanent") {
+        application.PurgeUser(token, id);
+        return NoContent(request_id);
+    }
     if (method == drogon::Delete) {
         application.DeleteUser(token, id, version);
         return NoContent(request_id);

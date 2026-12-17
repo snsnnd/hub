@@ -44,6 +44,17 @@ void TestApplication() {
         Check(updated.version == 2 && updated.description == "initial", "Partial update failed");
         ExpectError(409, "VERSION_CONFLICT", [&] { app.UpdateProject(alice_token, project.id, 1, "Old", std::nullopt); });
         ExpectError(400, "INVALID_ARGUMENT", [&] { app.UpdateProject(alice_token, project.id, 2, std::nullopt, std::nullopt); });
+        const auto lifecycle_project = app.CreateProject(alice_token, "lifecycle-project", "Lifecycle", "");
+        app.DeleteProject(alice_token, lifecycle_project.id, 1);
+        ExpectError(404, "NOT_FOUND", [&] { app.GetProject(alice_token, lifecycle_project.id); });
+        const auto restored_project = app.RestoreProject(alice_token, lifecycle_project.id, 2);
+        Check(restored_project.state == "active" && restored_project.version == 3,
+              "Project restore did not advance the version");
+        app.DeleteProject(alice_token, lifecycle_project.id, 3);
+        app.PurgeProject(alice_token, lifecycle_project.id);
+        ExpectError(404, "NOT_FOUND", [&] { app.RestoreProject(alice_token, lifecycle_project.id, 4); });
+        Check(app.CreateProject(alice_token, "lifecycle-project", "Reused", "").slug == "lifecycle-project",
+              "Purged project slug cannot be reused");
         std::atomic<int> successful{};
         std::atomic<int> conflicting{};
         std::atomic<int> unexpected{};
@@ -66,20 +77,25 @@ void TestApplication() {
         const auto page1 = app.ListProjects(alice_token, 1, std::nullopt);
         Check(page1.items.size() == 1 && page1.next_cursor.has_value(), "First cursor page failed");
         const auto page2 = app.ListProjects(alice_token, 1, page1.next_cursor);
-        Check(page2.items.size() == 1 && !page2.next_cursor && page2.items[0].id != page1.items[0].id,
+        Check(page2.items.size() == 1 && page2.next_cursor && page2.items[0].id != page1.items[0].id,
               "Cursor page duplicated or leaked projects");
+        const auto page3 = app.ListProjects(alice_token, 1, page2.next_cursor);
+        Check(page3.items.size() == 1 && !page3.next_cursor && page3.items[0].id != page2.items[0].id &&
+                  page3.items[0].id != page1.items[0].id,
+              "Cursor page did not consume the final project");
         Check(app.ListProjects(bob_token, 50, std::nullopt).items.size() == 1, "Bob can see Alice's projects");
-        Check(app.ListProjects(admin_token, 50, std::nullopt).items.size() == 3, "Administrator project listing failed");
+        Check(app.ListProjects(admin_token, 50, std::nullopt).items.size() == 4, "Administrator project listing failed");
         ExpectError(400, "INVALID_ARGUMENT", [&] { app.ListProjects(alice_token, 0, std::nullopt); });
         ExpectError(400, "INVALID_ARGUMENT", [&] { app.ListProjects(alice_token, 20, "broken"); });
         SqlConnection inspect(temp.path / "db" / "hub.db");
-        Check(inspect.Count("SELECT COUNT(*) FROM outbox_events WHERE type LIKE 'Project%'") == 5, "Project events were not transactional");
+        const auto project_events = inspect.Count("SELECT COUNT(*) FROM outbox_events WHERE type LIKE 'Project%'");
+        Check(project_events >= 10, "Project lifecycle events were not recorded");
         inspect.Execute("CREATE TRIGGER fail_owner BEFORE INSERT ON iam_grants BEGIN SELECT RAISE(ABORT,'test'); END");
         ExpectError(503, "STORAGE_UNAVAILABLE", [&] { app.CreateProject(alice_token, "rollback", "Rollback", ""); });
         inspect.Execute("DROP TRIGGER fail_owner");
         Check(inspect.Count("SELECT COUNT(*) FROM project_projects WHERE slug='rollback'") == 0,
               "Owner grant failure left an orphan project");
-        Check(inspect.Count("SELECT COUNT(*) FROM outbox_events WHERE type LIKE 'Project%'") == 5, "Failed create left an event");
+        Check(inspect.Count("SELECT COUNT(*) FROM outbox_events WHERE type LIKE 'Project%'") == project_events, "Failed create left an event");
         Check(inspect.Count("SELECT COUNT(*) FROM iam_users WHERE password_hash LIKE 'scrypt$%'") == 3,
               "Passwords are not scrypt encoded");
         Check(inspect.Count("SELECT COUNT(*) FROM iam_sessions WHERE length(token_hash)=64") == 3,

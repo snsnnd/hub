@@ -26,11 +26,12 @@ export function RepoAttachmentsPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<unknown>(null);
   const [uploadState, setUploadState] = useState<ResumableUploadProgress | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<{ id: string; version: number; name: string } | null>(null);
+  const [showTrash, setShowTrash] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; version: number; name: string; deleted?: boolean } | null>(null);
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['repo-attachments', repo.id],
-    queryFn: () => attachmentsApi.list(repo.id),
+    queryKey: ['repo-attachments', repo.id, showTrash],
+    queryFn: () => attachmentsApi.list(repo.id, undefined, showTrash),
   });
 
   const items = data?.items ?? [];
@@ -41,6 +42,18 @@ export function RepoAttachmentsPage() {
 
   const deleteMutation = useMutation({
     mutationFn: ({ id, version }: { id: string; version: number }) => attachmentsApi.delete(id, version),
+    onSuccess: () => {
+      setDeleteTarget(null);
+      void qc.invalidateQueries({ queryKey: ['repo-attachments', repo.id] });
+    },
+  });
+
+  const restoreMutation = useMutation({
+    mutationFn: ({ id, version }: { id: string; version: number }) => attachmentsApi.restore(id, version),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['repo-attachments', repo.id] }),
+  });
+  const purgeMutation = useMutation({
+    mutationFn: (id: string) => attachmentsApi.permanentDelete(id),
     onSuccess: () => {
       setDeleteTarget(null);
       void qc.invalidateQueries({ queryKey: ['repo-attachments', repo.id] });
@@ -95,7 +108,9 @@ export function RepoAttachmentsPage() {
             分片断点续传上限 512 MiB（每片 4 MiB）· 软删除保留 7 天
           </span>
         </div>
-        {can('repository.write') && repo.state === 'ready' && (
+        <div className="flex items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 text-xs text-[#52524E]"><input type="checkbox" checked={showTrash} onChange={(e) => setShowTrash(e.target.checked)} />附件回收站</label>
+        {can('repository.write') && repo.state === 'ready' && !showTrash && (
           <div>
             <input ref={fileRef} type="file" className="hidden" onChange={handleFileChange} />
             <Button size="sm" disabled={Boolean(uploadState)} onClick={() => fileRef.current?.click()}>
@@ -104,6 +119,7 @@ export function RepoAttachmentsPage() {
             </Button>
           </div>
         )}
+        </div>
       </div>
 
       {uploadState && (
@@ -229,7 +245,12 @@ export function RepoAttachmentsPage() {
                     <Download className="w-3.5 h-3.5" />
                     下载文件
                   </Button>
-                  {can('project.manage') && (
+                  {can('project.manage') && (showTrash ? (
+                    <div className="flex gap-2">
+                      <Button size="sm" variant="secondary" onClick={() => restoreMutation.mutate({ id: activeAtt.id, version: activeAtt.version })}>恢复</Button>
+                      <Button size="sm" variant="danger" onClick={() => setDeleteTarget({ id: activeAtt.id, version: activeAtt.version, name: activeAtt.display_name, deleted: true })}>永久删除</Button>
+                    </div>
+                  ) : (
                     <Button
                       size="sm"
                       variant="danger"
@@ -239,7 +260,7 @@ export function RepoAttachmentsPage() {
                       <Trash2 className="w-3.5 h-3.5" />
                       软删除
                     </Button>
-                  )}
+                  ))}
                 </div>
               </>
             )}
@@ -249,13 +270,13 @@ export function RepoAttachmentsPage() {
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title={`软删除附件：${deleteTarget?.name || ''}`}
-        description="附件将被软删除并从列表隐藏（对象保留 7 天后清理）。"
-        confirmLabel="确认软删除"
-        isPending={deleteMutation.isPending}
-        error={deleteMutation.error}
+        title={`${deleteTarget?.deleted ? '永久删除' : '软删除'}附件：${deleteTarget?.name || ''}`}
+        description={deleteTarget?.deleted ? '永久删除后对象和记录都无法恢复。' : '附件将被软删除并移入回收站。'}
+        confirmLabel={deleteTarget?.deleted ? '确认永久删除' : '确认软删除'}
+        isPending={deleteMutation.isPending || purgeMutation.isPending}
+        error={deleteMutation.error || purgeMutation.error}
         onConfirm={() => {
-          if (deleteTarget) deleteMutation.mutate({ id: deleteTarget.id, version: deleteTarget.version });
+          if (deleteTarget) deleteTarget.deleted ? purgeMutation.mutate(deleteTarget.id) : deleteMutation.mutate({ id: deleteTarget.id, version: deleteTarget.version });
         }}
         onClose={() => setDeleteTarget(null)}
       />

@@ -74,14 +74,27 @@ std::optional<Attachment> Store::Find(const std::string& id) {
     });
 }
 
-std::vector<Attachment> Store::List(const std::string& repository_id, const std::string& after, int count) {
+std::optional<Attachment> Store::FindDeleted(const std::string& id) {
+    return database_.WithConnection([&](sqlite3* database) -> std::optional<Attachment> {
+        const std::string sql = std::string("SELECT ") + kColumns +
+            " FROM file_attachments WHERE id=? AND state='deleted'";
+        platform::Statement query(database, sql);
+        query.Bind(1, id);
+        if (!query.Step()) return std::nullopt;
+        return ReadAttachment(query);
+    });
+}
+
+std::vector<Attachment> Store::List(const std::string& repository_id, const std::string& after, int count,
+                                    bool deleted) {
     return database_.WithConnection([&](sqlite3* database) {
         const std::string sql = std::string("SELECT ") + kColumns +
-            " FROM file_attachments WHERE repository_id=? AND state='ready' AND id>? ORDER BY id LIMIT ?";
+            " FROM file_attachments WHERE repository_id=? AND state=? AND id>? ORDER BY id LIMIT ?";
         platform::Statement query(database, sql);
         query.Bind(1, repository_id);
-        query.Bind(2, after);
-        query.Bind(3, static_cast<std::int64_t>(count));
+        query.Bind(2, deleted ? "deleted" : "ready");
+        query.Bind(3, after);
+        query.Bind(4, static_cast<std::int64_t>(count));
         std::vector<Attachment> result;
         while (query.Step()) result.push_back(ReadAttachment(query));
         return result;
@@ -97,6 +110,27 @@ bool Store::MarkDeleted(const std::string& id, std::int64_t deleted_at, std::int
         update.Bind(2, id);
         update.Bind(3, expected_version);
         update.Step();
+        return sqlite3_changes(database) == 1;
+    });
+}
+
+bool Store::Restore(const std::string& id, std::int64_t expected_version) {
+    return database_.WithConnection([&](sqlite3* database) {
+        platform::Statement update(database,
+            "UPDATE file_attachments SET state='ready',deleted_at=0,version=version+1 "
+            "WHERE id=? AND state='deleted' AND version=?");
+        update.Bind(1, id);
+        update.Bind(2, expected_version);
+        update.Step();
+        return sqlite3_changes(database) == 1;
+    });
+}
+
+bool Store::Purge(const std::string& id) {
+    return database_.WithConnection([&](sqlite3* database) {
+        platform::Statement remove(database, "DELETE FROM file_attachments WHERE id=? AND state='deleted'");
+        remove.Bind(1, id);
+        remove.Step();
         return sqlite3_changes(database) == 1;
     });
 }

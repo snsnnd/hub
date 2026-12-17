@@ -62,8 +62,8 @@ export const authApi = {
 };
 
 export const projectsApi = {
-  list: (cursor?: string, limit = 50, q?: string) =>
-    apiFetch<Page<Project>>(`/api/v1/projects${buildQuery({ cursor, limit, q: q?.trim() || undefined })}`),
+  list: (cursor?: string, limit = 50, q?: string, deleted?: boolean) =>
+    apiFetch<Page<Project>>(`/api/v1/projects${buildQuery({ cursor, limit, q: q?.trim() || undefined, deleted: deleted ? 'true' : undefined })}`),
   get: (id: string) => apiFetch<Project>(`/api/v1/projects/${id}`),
   create: (body: { slug: string; name: string; description: string }) =>
     apiFetch<Project>('/api/v1/projects', { method: 'POST', body }),
@@ -71,6 +71,10 @@ export const projectsApi = {
     apiFetch<Project>(`/api/v1/projects/${id}`, { method: 'PATCH', version, body }),
   delete: (id: string, version: number) =>
     apiFetch<void>(`/api/v1/projects/${id}`, { method: 'DELETE', version, responseType: 'void' }),
+  restore: (id: string, version: number) =>
+    apiFetch<Project>(`/api/v1/projects/${id}/restore`, { method: 'POST', version }),
+  permanentDelete: (id: string) =>
+    apiFetch<void>(`/api/v1/projects/${id}/permanent`, { method: 'DELETE', responseType: 'void' }),
   capabilities: (id: string) => apiFetch<Capabilities>(`/api/v1/projects/${id}/capabilities`),
   listGrants: (id: string, cursor?: string) =>
     apiFetch<Page<Grant>>(`/api/v1/projects/${id}/grants${buildQuery({ cursor })}`),
@@ -176,8 +180,8 @@ async function fileFingerprint(file: File): Promise<string> {
 }
 
 export const attachmentsApi = {
-  list: (repoId: string, cursor?: string) =>
-    apiFetch<Page<Attachment>>(`/api/v1/repositories/${repoId}/attachments${buildQuery({ cursor })}`),
+  list: (repoId: string, cursor?: string, deleted?: boolean) =>
+    apiFetch<Page<Attachment>>(`/api/v1/repositories/${repoId}/attachments${buildQuery({ cursor, deleted: deleted ? 'true' : undefined })}`),
   upload: (
     repoId: string,
     file: File,
@@ -376,6 +380,10 @@ export const attachmentsApi = {
   },
   delete: (attachmentId: string, version: number) =>
     apiFetch<void>(`/api/v1/attachments/${attachmentId}`, { method: 'DELETE', version, responseType: 'void' }),
+  restore: (attachmentId: string, version: number) =>
+    apiFetch<Attachment>(`/api/v1/attachments/${attachmentId}/restore`, { method: 'POST', version }),
+  permanentDelete: (attachmentId: string) =>
+    apiFetch<void>(`/api/v1/attachments/${attachmentId}/permanent`, { method: 'DELETE', responseType: 'void' }),
 };
 
 export const jobsApi = {
@@ -491,6 +499,10 @@ export const adminApi = {
     apiFetch<User>(`/api/v1/users/${id}`, { method: 'PATCH', version, body }),
   deleteUser: (id: string, version: number) =>
     apiFetch<void>(`/api/v1/users/${id}`, { method: 'DELETE', version, responseType: 'void' }),
+  restoreUser: (id: string, version: number) =>
+    apiFetch<User>(`/api/v1/users/${id}/restore`, { method: 'POST', version }),
+  permanentDeleteUser: (id: string) =>
+    apiFetch<void>(`/api/v1/users/${id}/permanent`, { method: 'DELETE', responseType: 'void' }),
   resetUserPassword: (id: string, version: number, password: string) =>
     apiFetch<User>(`/api/v1/users/${id}/password`, { method: 'POST', version, body: { password } }),
   revokeUserSessions: (id: string, version: number) =>
@@ -525,6 +537,10 @@ export const adminApi = {
     apiFetch<ServiceAccount>('/api/v1/service-accounts', { method: 'POST', body }),
   updateServiceAccount: (id: string, version: number, body: { name?: string; description?: string; active?: boolean }) =>
     apiFetch<ServiceAccount>(`/api/v1/service-accounts/${id}`, { method: 'PATCH', version, body }),
+  restoreServiceAccount: (id: string, version: number) =>
+    apiFetch<ServiceAccount>(`/api/v1/service-accounts/${id}/restore`, { method: 'POST', version }),
+  permanentDeleteServiceAccount: (id: string) =>
+    apiFetch<void>(`/api/v1/service-accounts/${id}/permanent`, { method: 'DELETE', responseType: 'void' }),
   listAgentTokens: (saId: string, cursor?: string) =>
     apiFetch<Page<AgentToken>>(`/api/v1/service-accounts/${saId}/tokens${buildQuery({ cursor })}`),
   createAgentToken: (
@@ -560,6 +576,10 @@ export const adminApi = {
       status?: 'ready' | 'draining' | 'disabled';
     }
   ) => apiFetch<JobRunner>(`/api/v1/runners/${id}`, { method: 'PATCH', version, body }),
+  restoreRunner: (id: string, version: number) =>
+    apiFetch<JobRunner>(`/api/v1/runners/${id}/restore`, { method: 'POST', version }),
+  permanentDeleteRunner: (id: string) =>
+    apiFetch<void>(`/api/v1/runners/${id}/permanent`, { method: 'DELETE', responseType: 'void' }),
   rotateRunnerCredentials: (id: string, version: number) =>
     apiFetch<CreatedJobRunner>(`/api/v1/runners/${id}/credentials/rotate`, { method: 'POST', version }),
   listRunnerAttempts: (id: string, cursor?: string) =>

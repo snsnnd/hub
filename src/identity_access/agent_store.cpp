@@ -54,6 +54,15 @@ void Store::UpdateServiceAccount(const ServiceAccount& a) {
         q.Bind(4,a.version); q.Bind(5,a.id); q.Step();
     });
 }
+bool Store::PurgeServiceAccount(const std::string& id) {
+    return database_.WithConnection([&](sqlite3* db) {
+        platform::Statement query(db, "DELETE FROM iam_service_accounts WHERE id=? AND active=0");
+        query.Bind(1, id);
+        query.Step();
+        return sqlite3_changes(db) == 1;
+    });
+}
+
 void Store::RevokeAllAgentTokens(const std::string& account_id, std::int64_t now) {
     database_.WithConnection([&](sqlite3* db) {
         platform::Statement q(db, "UPDATE iam_agent_tokens SET revoked_at=? WHERE service_account_id=? AND revoked_at=0");

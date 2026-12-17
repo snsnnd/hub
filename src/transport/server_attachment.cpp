@@ -292,9 +292,15 @@ std::optional<drogon::HttpResponsePtr> DispatchAttachmentRoutes(
     }
     if (method == drogon::Get && IsAttachmentUploadPath(path)) {
         const auto token = Token(request);
-        const auto limit = Limit(request);
+        const auto limit = Limit(request, {"deleted"});
+        const auto& params = request->getParameters();
+        const auto deleted_it = params.find("deleted");
+        if (deleted_it != params.end() && deleted_it->second != "true" && deleted_it->second != "false") {
+            Invalid("deleted must be true or false");
+        }
+        const bool deleted = deleted_it != params.end() && deleted_it->second == "true";
         return JsonResponse(PageJson(application.ListAttachments(
-            token, path.substr(21, 36), limit, Cursor(request)), AttachmentJson),
+            token, path.substr(21, 36), limit, Cursor(request), deleted), AttachmentJson),
             200, request_id);
     }
     if (method == drogon::Post && IsAttachmentUploadPath(path)) {
@@ -303,6 +309,14 @@ std::optional<drogon::HttpResponsePtr> DispatchAttachmentRoutes(
     if (parts.size() >= 4 && parts[2] == "attachments" && IsUuid(parts[3])) {
         const auto token = Token(request);
         const auto& id = parts[3];
+        if (parts.size() == 5 && parts[4] == "restore" && method == drogon::Post) {
+            return EntityResponse(application.RestoreAttachment(token, id, Version(request)), AttachmentJson,
+                                  200, request_id);
+        }
+        if (parts.size() == 5 && parts[4] == "permanent" && method == drogon::Delete) {
+            application.PurgeAttachment(token, id);
+            return NoContent(request_id);
+        }
         if (parts.size() == 5 && parts[4] == "content" && method == drogon::Get) {
                 auto content = application.OpenAttachmentContent(token, id);
                 if (!std::filesystem::is_regular_file(content.path)) {

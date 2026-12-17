@@ -82,6 +82,14 @@ std::optional<drogon::HttpResponsePtr> DispatchAgentRoutes(
             OptionalString(body,"name"), OptionalString(body,"description"), OptionalBool(body,"active")),
             ServiceAccountJson, 200, request_id);
     }
+    if (parts.size() == 5 && parts[4] == "restore" && method == drogon::Post) {
+        return EntityResponse(application.RestoreServiceAccount(Token(request), id, Version(request)),
+                              ServiceAccountJson, 200, request_id);
+    }
+    if (parts.size() == 5 && parts[4] == "permanent" && method == drogon::Delete) {
+        application.PurgeServiceAccount(Token(request), id);
+        return NoContent(request_id);
+    }
     if (parts.size() == 6 && parts[4] == "tokens" && parts[5] == "revoke" && method == drogon::Post) {
         const auto token = Token(request);
         const auto version = Version(request);

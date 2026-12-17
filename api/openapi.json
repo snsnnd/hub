@@ -797,6 +797,53 @@
         }
       }
     },
+    "/api/v1/projects/{id}/restore": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProjectId"
+        },
+        {
+          "$ref": "#/components/parameters/IfMatch"
+        }
+      ],
+      "post": {
+        "operationId": "restoreProject",
+        "tags": [
+          "Projects"
+        ],
+        "description": "Restore a soft-deleted project. Administrator or effective project Owner only.",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Project"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{id}/permanent": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProjectId"
+        }
+      ],
+      "delete": {
+        "operationId": "purgeProject",
+        "tags": [
+          "Projects"
+        ],
+        "description": "Permanently delete a soft-deleted empty project.",
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/NoContent"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v1/projects/{id}/grants": {
       "parameters": [
         {

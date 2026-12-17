@@ -159,6 +159,14 @@ std::optional<drogon::HttpResponsePtr> DispatchJobRoutes(
         if (parts.size() == 4 && method == drogon::Get) {
             return EntityResponse(application.GetJobRunner(token,id),JobRunnerJson,200,request_id);
         }
+        if (parts.size() == 5 && parts[4] == "restore" && method == drogon::Post) {
+            return EntityResponse(application.RestoreJobRunner(token, id, Version(request)),
+                                  JobRunnerJson, 200, request_id);
+        }
+        if (parts.size() == 5 && parts[4] == "permanent" && method == drogon::Delete) {
+            application.PurgeJobRunner(token, id);
+            return NoContent(request_id);
+        }
         if (parts.size() == 4 && method == drogon::Patch) {
             const auto version = Version(request);
             const auto body = ParseObject(request, {"name","platform","labels","max_concurrency","status"});

@@ -33,8 +33,12 @@ public:
     void Insert(const Attachment& attachment);
     // 只返回 state='ready' 的行；已软删除的行对外等同不存在。
     std::optional<Attachment> Find(const std::string& id);
-    std::vector<Attachment> List(const std::string& repository_id, const std::string& after, int count);
+    std::optional<Attachment> FindDeleted(const std::string& id);
+    std::vector<Attachment> List(const std::string& repository_id, const std::string& after, int count,
+                                 bool deleted = false);
     bool MarkDeleted(const std::string& id, std::int64_t deleted_at, std::int64_t expected_version);
+    bool Restore(const std::string& id, std::int64_t expected_version);
+    bool Purge(const std::string& id);
     std::vector<std::string> KeysForRepository(const std::string& repository_id);
     std::vector<Attachment> ExpiredDeleted(std::int64_t cutoff);
     void Remove(const std::string& id);

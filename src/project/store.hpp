@@ -21,9 +21,13 @@ public:
     explicit Store(platform::Database& database);
     void Insert(const Project& project);
     std::optional<Project> Find(const std::string& id);
-    std::vector<Project> ListAfter(const std::optional<Cursor>& cursor, const std::string& q = "");
+    std::optional<Project> FindDeleted(const std::string& id);
+    std::vector<Project> ListAfter(const std::optional<Cursor>& cursor, const std::string& q = "",
+                                   bool deleted = false);
     bool Update(const Project& project, std::int64_t expected_version);
     bool MarkDeleted(const std::string& id, std::int64_t expected_version);
+    bool Restore(const std::string& id, std::int64_t expected_version);
+    bool Purge(const std::string& id);
 
 private:
     platform::Database& database_;

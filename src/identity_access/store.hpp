@@ -24,6 +24,7 @@ public:
     std::optional<ServiceAccount> FindServiceAccount(const std::string& id);
     std::vector<ServiceAccount> ListServiceAccounts(const std::string& after, int count);
     void UpdateServiceAccount(const ServiceAccount& account);
+    bool PurgeServiceAccount(const std::string& id);
     void RevokeAllAgentTokens(const std::string& account_id, std::int64_t now);
     void InsertAgentToken(const AgentToken& token, const std::string& digest);
     std::optional<AgentToken> FindAgentToken(const std::string& id);
@@ -46,6 +47,8 @@ public:
     void DeleteSession(const std::string& digest);
     void DeleteSessions(const std::string& user_id);
     void DeleteUserRelations(const std::string& user_id);
+    bool RestoreUser(const std::string& id, std::int64_t expected_version);
+    bool PurgeUser(const std::string& id);
     void InsertTeam(const Team& team);
     std::optional<Team> FindTeam(const std::string& id);
     std::vector<Team> ListTeams(const std::string& after, int count, const std::string& q = "");

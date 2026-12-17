@@ -127,6 +127,24 @@ ServiceAccount Application::UpdateServiceAccount(const std::string& token, const
     });
     return account;
 }
+ServiceAccount Application::RestoreServiceAccount(const std::string& token, const std::string& id,
+    std::int64_t version) {
+    ValidateId(id); ValidateVersion(version);
+    return UpdateServiceAccount(token, id, version, std::nullopt, std::nullopt, std::optional<bool>(true));
+}
+void Application::PurgeServiceAccount(const std::string& token, const std::string& id) {
+    ValidateId(id);
+    impl_->database.Transaction([&] {
+        const auto actor = impl_->RequireAdmin(token);
+        const auto existing = impl_->identities.FindServiceAccount(id);
+        if (!existing || existing->active) throw ApiError(404, "NOT_FOUND", "Disabled service account not found");
+        impl_->identities.RevokeAllAgentTokens(id, platform::NowMs());
+        if (!impl_->identities.PurgeServiceAccount(id)) {
+            throw ApiError(409, "VERSION_CONFLICT", "Service account changed; read the latest version");
+        }
+        impl_->IdentityEvent("ServiceAccountPurged", id, existing->version + 1, actor);
+    });
+}
 ServiceAccount Application::RevokeAllAgentTokens(const std::string& token, const std::string& id,
     std::int64_t version) {
     ValidateId(id); ValidateVersion(version);

@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, RefreshCw } from 'lucide-react';
+import { Archive, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { adminApi } from '../../api/endpoints';
 import type { JobRunner } from '../../api/types';
 import {
   Badge,
   Button,
   CopyButton,
+  ConfirmDialog,
   EmptyState,
   ErrorAlert,
   LoadingBlock,
@@ -36,6 +37,7 @@ export function AdminRunnersPage() {
   const [platform, setPlatform] = useState('linux/amd64');
   const [labelsInput, setLabelsInput] = useState('');
   const [secretToken, setSecretToken] = useState<string | null>(null);
+  const [purgeTarget, setPurgeTarget] = useState<JobRunner | null>(null);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['admin-runners'],
@@ -68,6 +70,14 @@ export function AdminRunnersPage() {
     mutationFn: ({ r, status }: { r: JobRunner; status: 'ready' | 'draining' | 'disabled' }) =>
       adminApi.updateRunner(r.id, r.version, { status }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['admin-runners'] }),
+  });
+
+  const purgeMutation = useMutation({
+    mutationFn: (runner: JobRunner) => adminApi.permanentDeleteRunner(runner.id),
+    onSuccess: () => {
+      setPurgeTarget(null); setSelectedId(null);
+      void qc.invalidateQueries({ queryKey: ['admin-runners'] });
+    },
   });
 
   const rotateMutation = useMutation({
@@ -204,6 +214,16 @@ export function AdminRunnersPage() {
                         <option value="disabled">disabled</option>
                       </select>
                     </div>
+                    {activeRunner.status === 'disabled' && (
+                      <div className="flex gap-2">
+                        <Button size="sm" variant="secondary" className="flex-1" onClick={() => void adminApi.restoreRunner(activeRunner.id, activeRunner.version).then(() => qc.invalidateQueries({ queryKey: ['admin-runners'] }))}>
+                          <Archive className="w-3.5 h-3.5" />恢复 Runner
+                        </Button>
+                        <Button size="sm" variant="danger" onClick={() => setPurgeTarget(activeRunner)}>
+                          <Trash2 className="w-3.5 h-3.5" />永久删除
+                        </Button>
+                      </div>
+                    )}
                     <Button
                       size="sm"
                       variant="secondary"
@@ -268,6 +288,18 @@ export function AdminRunnersPage() {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(purgeTarget)}
+        title={`永久删除 Runner：${purgeTarget?.name || ''}`}
+        description="永久删除后 Runner 凭据、节点记录和历史绑定无法恢复。"
+        confirmText={purgeTarget?.name}
+        confirmLabel="确认永久删除"
+        isPending={purgeMutation.isPending}
+        error={purgeMutation.error}
+        onConfirm={() => purgeTarget && purgeMutation.mutate(purgeTarget)}
+        onClose={() => setPurgeTarget(null)}
+      />
 
       <OneTimeSecretDialog
         open={Boolean(secretToken)}

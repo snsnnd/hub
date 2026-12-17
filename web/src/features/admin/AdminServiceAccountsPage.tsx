@@ -45,6 +45,7 @@ export function AdminServiceAccountsPage() {
   const [neverExpires, setNeverExpires] = useState(false);
   const [secretToken, setSecretToken] = useState<string | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<{ id: string; name: string } | null>(null);
+  const [purgeSa, setPurgeSa] = useState(false);
 
   const saQuery = useQuery({
     queryKey: ['admin-service-accounts'],
@@ -110,6 +111,20 @@ export function AdminServiceAccountsPage() {
     onSuccess: () => {
       setRevokeTarget(null);
       void qc.invalidateQueries({ queryKey: ['admin-sa-tokens', selectedSa?.id] });
+    },
+  });
+
+  const lifecycleMutation = useMutation({
+    mutationFn: () => selectedSa!.active
+      ? adminApi.updateServiceAccount(selectedSa!.id, selectedSa!.version, { active: false })
+      : adminApi.restoreServiceAccount(selectedSa!.id, selectedSa!.version),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['admin-service-accounts'] }),
+  });
+  const purgeSaMutation = useMutation({
+    mutationFn: () => adminApi.permanentDeleteServiceAccount(selectedSa!.id),
+    onSuccess: () => {
+      setPurgeSa(false); setSelectedId(null);
+      void qc.invalidateQueries({ queryKey: ['admin-service-accounts'] });
     },
   });
 
@@ -187,10 +202,15 @@ export function AdminServiceAccountsPage() {
                       写权限需绑定显式 repository_ids，仅允许写入 refs/heads/agent/*
                     </div>
                   </div>
-                  <Button size="sm" onClick={() => setOpenCreateToken(true)}>
-                    <KeyRound className="w-3.5 h-3.5" />
-                    签发 Token
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Button size="sm" onClick={() => setOpenCreateToken(true)} disabled={!selectedSa.active}>
+                      <KeyRound className="w-3.5 h-3.5" />签发 Token
+                    </Button>
+                    <Button size="sm" variant="secondary" onClick={() => lifecycleMutation.mutate()}>
+                      {selectedSa.active ? '软删除账号' : '恢复账号'}
+                    </Button>
+                    {!selectedSa.active && <Button size="sm" variant="danger" onClick={() => setPurgeSa(true)}>永久删除</Button>}
+                  </div>
                 </div>
 
                 <ErrorAlert error={tokensQuery.error || rotateTokenMutation.error || deleteTokenMutation.error} />
@@ -361,6 +381,18 @@ export function AdminServiceAccountsPage() {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={purgeSa}
+        title={`永久删除 Service Account：${selectedSa?.name || ''}`}
+        description="永久删除会撤销其令牌并删除账号记录，无法恢复。"
+        confirmText={selectedSa?.name}
+        confirmLabel="确认永久删除"
+        isPending={purgeSaMutation.isPending}
+        error={purgeSaMutation.error}
+        onConfirm={() => purgeSaMutation.mutate()}
+        onClose={() => setPurgeSa(false)}
+      />
 
       <ConfirmDialog
         open={Boolean(revokeTarget)}
