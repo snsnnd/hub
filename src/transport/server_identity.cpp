@@ -70,13 +70,13 @@ if (resource == "users" &&
     if (method == drogon::Get) {
         return EntityResponse(application.GetUser(token, id), UserJson, 200, request_id);
     }
-    const auto version = Version(request);
-    if (parts.size() == 5 && parts[4] == "restore") {
-        return EntityResponse(application.RestoreUser(token, id, version), UserJson, 200, request_id);
-    }
     if (parts.size() == 5 && parts[4] == "permanent") {
         application.PurgeUser(token, id);
         return NoContent(request_id);
+    }
+    const auto version = Version(request);
+    if (parts.size() == 5 && parts[4] == "restore") {
+        return EntityResponse(application.RestoreUser(token, id, version), UserJson, 200, request_id);
     }
     if (method == drogon::Delete) {
         application.DeleteUser(token, id, version);

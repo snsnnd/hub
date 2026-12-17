@@ -113,6 +113,8 @@ class IdentityAccessTests(object):
         self.request("GET", "/api/v1/users?include_deleted=invalid", self.admin_token, expected=400)
         self.request("POST", "/api/v1/auth/login",
                      body={"username": "lifecycle_renamed", "password": final_password}, expected=401)
+        self.request("DELETE", route + "/permanent", self.admin_token, expected=204)
+        self.request("GET", route, self.admin_token, expected=404)
 
     def test_12_team_roles_and_owner_guards(self):
         _, member, _ = self.request(

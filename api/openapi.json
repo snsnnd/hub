@@ -436,6 +436,35 @@
         }
       }
     },
+    "/api/v1/users/{id}/restore": {
+      "parameters": [
+        { "$ref": "#/components/parameters/UserId" },
+        { "$ref": "#/components/parameters/IfMatch" }
+      ],
+      "post": {
+        "operationId": "restoreUser",
+        "tags": ["Identity"],
+        "description": "Administrator only. Restores a soft-deleted user in the disabled state.",
+        "responses": {
+          "200": { "$ref": "#/components/responses/User" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/users/{id}/permanent": {
+      "parameters": [
+        { "$ref": "#/components/parameters/UserId" }
+      ],
+      "delete": {
+        "operationId": "purgeUser",
+        "tags": ["Identity"],
+        "description": "Administrator only. Permanently deletes a soft-deleted user.",
+        "responses": {
+          "204": { "$ref": "#/components/responses/NoContent" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/users/{id}/password": {
       "parameters": [
         {
