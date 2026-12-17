@@ -112,7 +112,7 @@ Attachment Application::CreateAttachment(const std::string& token, const std::st
             const auto actor = impl_->AuthenticatePrincipal(token);
             const auto repository = impl_->repositories.Find(repository_id);
             if (!repository || repository->state == "provisioning") {
-                throw ApiError(404, "NOT_FOUND", "Repository not found");
+                throw ApiError(404, "NOT_FOUND", "仓库不存在");
             }
             impl_->RequireAttachmentAccess(actor, *repository, "attachment.write");
             if (repository->state != "ready") {
@@ -169,7 +169,7 @@ Page<Attachment> Application::ListAttachments(const std::string& token, const st
         const auto actor = impl_->AuthenticatePrincipal(token);
         const auto repository = impl_->repositories.Find(repository_id);
         if (!repository || repository->state == "provisioning") {
-            throw ApiError(404, "NOT_FOUND", "Repository not found");
+            throw ApiError(404, "NOT_FOUND", "仓库不存在");
         }
         if (deleted && actor.agent) throw ApiError(403, "PERMISSION_DENIED", "Attachment trash requires a human");
         if (deleted) impl_->RequireAccess(actor, repository->project_id, "project.manage");
@@ -203,7 +203,7 @@ void Application::DeleteAttachment(const std::string& token, const std::string& 
     MatchVersion(attachment.version, expected_version);
     impl_->database.Transaction([&] {
         if (!impl_->attachments.MarkDeleted(id, platform::NowMs(), expected_version)) {
-            throw ApiError(409, "VERSION_CONFLICT", "Resource changed; read the latest version");
+            throw ApiError(409, "VERSION_CONFLICT", "资源已被其他操作修改，请刷新后重试");
         }
         const auto& context = platform::CurrentRequestContext();
         impl_->database.AppendAudit({0, platform::NewId(), context.request_id, context.actor_id,
@@ -218,17 +218,17 @@ Attachment Application::RestoreAttachment(const std::string& token, const std::s
     impl_->database.Transaction([&] {
         const auto actor = impl_->Authenticate(token);
         const auto current = impl_->attachments.FindDeleted(id);
-        if (!current) throw ApiError(404, "NOT_FOUND", "Deleted attachment not found");
+        if (!current) throw ApiError(404, "NOT_FOUND", "已删除的附件不存在");
         MatchVersion(current->version, expected_version);
         const auto repository = impl_->repositories.Find(current->repository_id);
-        if (!repository) throw ApiError(404, "NOT_FOUND", "Repository not found");
+        if (!repository) throw ApiError(404, "NOT_FOUND", "仓库不存在");
         impl_->RequireAccess(actor, repository->project_id, "project.manage");
         restored = *current;
         restored.state = "ready";
         restored.deleted_at = 0;
         ++restored.version;
         if (!impl_->attachments.Restore(id, expected_version)) {
-            throw ApiError(409, "VERSION_CONFLICT", "Resource changed; read the latest version");
+            throw ApiError(409, "VERSION_CONFLICT", "资源已被其他操作修改，请刷新后重试");
         }
         impl_->database.AppendAudit({0, platform::NewId(), platform::CurrentRequestContext().request_id,
             actor.id, "AttachmentRestored", "success", id, platform::NowMs()});
@@ -241,13 +241,13 @@ void Application::PurgeAttachment(const std::string& token, const std::string& i
     impl_->database.Transaction([&] {
         const auto actor = impl_->Authenticate(token);
         const auto current = impl_->attachments.FindDeleted(id);
-        if (!current) throw ApiError(404, "NOT_FOUND", "Deleted attachment not found");
+        if (!current) throw ApiError(404, "NOT_FOUND", "已删除的附件不存在");
         const auto repository = impl_->repositories.Find(current->repository_id);
-        if (!repository) throw ApiError(404, "NOT_FOUND", "Repository not found");
+        if (!repository) throw ApiError(404, "NOT_FOUND", "仓库不存在");
         impl_->RequireAccess(actor, repository->project_id, "project.manage");
         impl_->objects.Remove(current->object_key);
         if (!impl_->attachments.Purge(id)) {
-            throw ApiError(409, "VERSION_CONFLICT", "Resource changed; read the latest version");
+            throw ApiError(409, "VERSION_CONFLICT", "资源已被其他操作修改，请刷新后重试");
         }
         impl_->database.AppendAudit({0, platform::NewId(), platform::CurrentRequestContext().request_id,
             actor.id, "AttachmentPurged", "success", id, platform::NowMs()});
@@ -268,7 +268,7 @@ Application::ChunkedUploadSession Application::InitAttachmentUpload(
         const auto actor = impl_->AuthenticatePrincipal(token);
         const auto repository = impl_->repositories.Find(repository_id);
         if (!repository || repository->state == "provisioning") {
-            throw ApiError(404, "NOT_FOUND", "Repository not found");
+            throw ApiError(404, "NOT_FOUND", "仓库不存在");
         }
         impl_->RequireAttachmentAccess(actor, *repository, "attachment.write");
         if (repository->state != "ready") {
@@ -317,7 +317,7 @@ std::int64_t Application::GetAttachmentUploadOffset(const std::string& token,
         const auto actor = impl_->AuthenticatePrincipal(token);
         const auto repository = impl_->repositories.Find(repository_id);
         if (!repository || repository->state == "provisioning") {
-            throw ApiError(404, "NOT_FOUND", "Repository not found");
+            throw ApiError(404, "NOT_FOUND", "仓库不存在");
         }
         impl_->RequireAttachmentAccess(actor, *repository, "attachment.write");
         const auto upload = impl_->attachments.FindUpload(upload_id);
@@ -352,7 +352,7 @@ std::int64_t Application::AppendAttachmentUploadChunk(const std::string& token,
         const auto actor = impl_->AuthenticatePrincipal(token);
         const auto repository = impl_->repositories.Find(repository_id);
         if (!repository || repository->state == "provisioning") {
-            throw ApiError(404, "NOT_FOUND", "Repository not found");
+            throw ApiError(404, "NOT_FOUND", "仓库不存在");
         }
         impl_->RequireAttachmentAccess(actor, *repository, "attachment.write");
         if (repository->state != "ready") {
@@ -407,7 +407,7 @@ Attachment Application::CompleteAttachmentUpload(const std::string& token,
             const auto actor = impl_->AuthenticatePrincipal(token);
             const auto repository = impl_->repositories.Find(repository_id);
             if (!repository || repository->state == "provisioning") {
-                throw ApiError(404, "NOT_FOUND", "Repository not found");
+                throw ApiError(404, "NOT_FOUND", "仓库不存在");
             }
             impl_->RequireAttachmentAccess(actor, *repository, "attachment.write");
             if (repository->state != "ready") {

@@ -250,8 +250,8 @@ void TestAttachmentMigration() {
             reject("creator_id='missing'", SQLITE_CONSTRAINT_FOREIGNKEY);
         });
         SqlConnection inspect(path);
-        Check(inspect.Count("SELECT MAX(version) FROM schema_migrations") == 17 &&
-                  inspect.Count("SELECT COUNT(*) FROM schema_migrations") == 17 &&
+        Check(inspect.Count("SELECT MAX(version) FROM schema_migrations") == 18 &&
+                  inspect.Count("SELECT COUNT(*) FROM schema_migrations") == 18 &&
                   inspect.Count("SELECT COUNT(*) FROM iam_agent_token_scopes") == 2 &&
                   inspect.Count("SELECT COUNT(*) FROM pragma_foreign_key_check") == 0,
               "v13 migration lost scopes, changed history, or broke FK integrity/idempotency");
@@ -320,7 +320,7 @@ void TestChunkedUploadDurabilityAndCapacity() {
     }
     {
         SqlConnection legacy(temp.path / "db" / "hub.db");
-        legacy.Execute("DROP TABLE attachment_upload_sessions; DELETE FROM schema_migrations WHERE version=17;");
+        legacy.Execute("DROP TABLE project_cascade_repositories; DROP TABLE attachment_upload_sessions; DELETE FROM schema_migrations WHERE version>=17;");
     }
     {
         platform::Database migrated(temp.path / "db" / "hub.db");
@@ -328,7 +328,7 @@ void TestChunkedUploadDurabilityAndCapacity() {
         Check(uploads.ListUploads(platform::NowMs()).empty(),
               "Schema 16 to 17 migration did not create an empty upload-session table");
         SqlConnection inspect(temp.path / "db" / "hub.db");
-        Check(inspect.Count("SELECT MAX(version) FROM schema_migrations") == 17,
+        Check(inspect.Count("SELECT MAX(version) FROM schema_migrations") == 18,
               "Schema 16 database was not upgraded to schema 17");
     }
 }

@@ -50,6 +50,7 @@ struct Application::Impl {
          const knowledge::Options& knowledge_options, const std::filesystem::path& ssh_ca_key);
 
     int PurgeExpiredAttachments(std::int64_t cutoff);
+    void PurgeRepositoryData(const Repository& repository);
     Principal AuthenticatePrincipal(const std::string& token);
     std::vector<std::string> Capabilities(const Principal& principal, const std::string& project_id);
     void RequireAccess(const Principal& principal, const std::string& project_id,

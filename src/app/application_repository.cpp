@@ -287,21 +287,26 @@ Repository Application::RecoverRepository(const std::string& token, const std::s
     return recovered;
 }
 
+void Application::Impl::PurgeRepositoryData(const Repository& repository) {
+    const auto mutation = git.LockRepository(repository.id);
+    std::lock_guard lock(*mutation);
+    const auto keys = attachments.KeysForRepository(repository.id);
+    git.PurgeTrash(repository.id);
+    knowledge_index.Purge(repository.id);
+    for (const auto& upload : attachments.ListUploads()) {
+        if (upload.repository_id == repository.id) objects.RemoveUploadTemp(upload.id);
+    }
+    database.Transaction([&] { repositories.Purge(repository.id); });
+    for (const auto& key : keys) objects.Remove(key);
+}
+
 int Application::PurgeDeletedRepositories(std::int64_t cutoff_ms) {
     if (cutoff_ms < 0) Invalid("Invalid retention cutoff");
     int purged = 0;
     for (const auto& id : impl_->repositories.DeletedBefore(cutoff_ms)) {
-        const auto mutation = impl_->git.LockRepository(id);
-        std::lock_guard lock(*mutation);
-        const auto keys = impl_->attachments.KeysForRepository(id);
-        impl_->git.PurgeTrash(id);
-        impl_->knowledge_index.Purge(id);
-        // Remove upload staging before the FK cascade drops its session metadata.
-        for (const auto& upload : impl_->attachments.ListUploads()) {
-            if (upload.repository_id == id) impl_->objects.RemoveUploadTemp(upload.id);
-        }
-        impl_->database.Transaction([&] { impl_->repositories.Purge(id); });
-        for (const auto& key : keys) impl_->objects.Remove(key);
+        const auto repository = impl_->repositories.FindDeleted(id);
+        if (!repository) continue;
+        impl_->PurgeRepositoryData(*repository);
         ++purged;
     }
     return purged;

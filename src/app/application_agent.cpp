@@ -137,10 +137,10 @@ void Application::PurgeServiceAccount(const std::string& token, const std::strin
     impl_->database.Transaction([&] {
         const auto actor = impl_->RequireAdmin(token);
         const auto existing = impl_->identities.FindServiceAccount(id);
-        if (!existing || existing->active) throw ApiError(404, "NOT_FOUND", "Disabled service account not found");
+        if (!existing || existing->active) throw ApiError(404, "NOT_FOUND", "已停用的 Service Account 不存在");
         impl_->identities.RevokeAllAgentTokens(id, platform::NowMs());
         if (!impl_->identities.PurgeServiceAccount(id)) {
-            throw ApiError(409, "VERSION_CONFLICT", "Service account changed; read the latest version");
+            throw ApiError(409, "VERSION_CONFLICT", "Service Account 已被其他操作修改，请刷新后重试");
         }
         impl_->IdentityEvent("ServiceAccountPurged", id, existing->version + 1, actor);
     });

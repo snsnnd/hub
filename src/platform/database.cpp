@@ -154,7 +154,7 @@ void Database::Migrate() {
                 version = query.Int64(0);
             }
         }
-        if (version > 17) {
+        if (version > 18) {
             throw ApiError(503, "SCHEMA_VERSION_UNSUPPORTED", "数据库版本高于当前程序支持范围");
         }
         if (version < 1) {
@@ -744,6 +744,18 @@ void Database::Migrate() {
                 "CREATE INDEX attachment_upload_sessions_repository ON attachment_upload_sessions(repository_id,id);"
             );
             Statement record(database_, "INSERT INTO schema_migrations(version,applied_at) VALUES(17,?)");
+            record.Bind(1, NowMs());
+            record.Step();
+        }
+        if (version < 18) {
+            Execute(
+                "CREATE TABLE IF NOT EXISTS project_cascade_repositories ("
+                "project_id TEXT NOT NULL REFERENCES project_projects(id) ON DELETE CASCADE,"
+                "repository_id TEXT NOT NULL REFERENCES repository_repositories(id) ON DELETE CASCADE,"
+                "PRIMARY KEY(project_id,repository_id)"
+                ");"
+            );
+            Statement record(database_, "INSERT INTO schema_migrations(version,applied_at) VALUES(18,?)");
             record.Bind(1, NowMs());
             record.Step();
         }

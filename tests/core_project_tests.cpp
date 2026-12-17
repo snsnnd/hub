@@ -45,11 +45,16 @@ void TestApplication() {
         ExpectError(409, "VERSION_CONFLICT", [&] { app.UpdateProject(alice_token, project.id, 1, "Old", std::nullopt); });
         ExpectError(400, "INVALID_ARGUMENT", [&] { app.UpdateProject(alice_token, project.id, 2, std::nullopt, std::nullopt); });
         const auto lifecycle_project = app.CreateProject(alice_token, "lifecycle-project", "Lifecycle", "");
+        const auto lifecycle_repository = app.CreateRepository(
+            alice_token, lifecycle_project.id, "cascade-repo", "Cascade repo", "", "main");
         app.DeleteProject(alice_token, lifecycle_project.id, 1);
+        ExpectError(404, "NOT_FOUND", [&] { app.GetRepository(alice_token, lifecycle_repository.id); });
         ExpectError(404, "NOT_FOUND", [&] { app.GetProject(alice_token, lifecycle_project.id); });
         const auto restored_project = app.RestoreProject(alice_token, lifecycle_project.id, 2);
         Check(restored_project.state == "active" && restored_project.version == 3,
               "Project restore did not advance the version");
+        Check(app.GetRepository(alice_token, lifecycle_repository.id).state == "ready",
+              "Project restore did not recover its cascade-deleted repository");
         app.DeleteProject(alice_token, lifecycle_project.id, 3);
         app.PurgeProject(alice_token, lifecycle_project.id);
         ExpectError(404, "NOT_FOUND", [&] { app.RestoreProject(alice_token, lifecycle_project.id, 4); });

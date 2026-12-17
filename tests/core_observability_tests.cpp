@@ -175,7 +175,7 @@ void TestObservability() {
     }
     {
         SqlConnection connection(legacy_path);
-        connection.Execute("INSERT INTO schema_migrations VALUES(18,0)");
+        connection.Execute("INSERT INTO schema_migrations VALUES(19,0)");
     }
     ExpectError(503, "SCHEMA_VERSION_UNSUPPORTED", [&] { Database future(legacy_path); });
 

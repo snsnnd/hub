@@ -28,6 +28,9 @@ public:
     bool MarkDeleted(const std::string& id, std::int64_t expected_version);
     bool Restore(const std::string& id, std::int64_t expected_version);
     bool Purge(const std::string& id);
+    void MarkCascadeRepository(const std::string& project_id, const std::string& repository_id);
+    std::vector<std::string> CascadeRepositories(const std::string& project_id);
+    void ClearCascadeRepository(const std::string& project_id, const std::string& repository_id);
 
 private:
     platform::Database& database_;

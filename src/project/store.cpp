@@ -123,4 +123,35 @@ bool Store::Purge(const std::string& id) {
     });
 }
 
+void Store::MarkCascadeRepository(const std::string& project_id, const std::string& repository_id) {
+    database_.WithConnection([&](sqlite3* db) {
+        platform::Statement query(db,
+            "INSERT OR IGNORE INTO project_cascade_repositories(project_id,repository_id) VALUES(?,?)");
+        query.Bind(1, project_id);
+        query.Bind(2, repository_id);
+        query.Step();
+    });
+}
+
+std::vector<std::string> Store::CascadeRepositories(const std::string& project_id) {
+    return database_.WithConnection([&](sqlite3* db) {
+        platform::Statement query(db,
+            "SELECT repository_id FROM project_cascade_repositories WHERE project_id=? ORDER BY repository_id");
+        query.Bind(1, project_id);
+        std::vector<std::string> ids;
+        while (query.Step()) ids.push_back(query.Text(0));
+        return ids;
+    });
+}
+
+void Store::ClearCascadeRepository(const std::string& project_id, const std::string& repository_id) {
+    database_.WithConnection([&](sqlite3* db) {
+        platform::Statement query(db,
+            "DELETE FROM project_cascade_repositories WHERE project_id=? AND repository_id=?");
+        query.Bind(1, project_id);
+        query.Bind(2, repository_id);
+        query.Step();
+    });
+}
+
 }

@@ -147,13 +147,13 @@ void Application::PurgeJobRunner(const std::string& token, const std::string& id
         const auto actor = impl_->RequireAdmin(token);
         const auto existing = impl_->jobs.FindRunner(id);
         if (!existing || existing->status != "disabled") {
-            throw ApiError(404, "NOT_FOUND", "Disabled runner not found");
+            throw ApiError(404, "NOT_FOUND", "已停用的 Runner 不存在");
         }
         if (!impl_->jobs.ListActiveAttempts(id, "", 1, platform::NowMs()).empty()) {
-            throw ApiError(409, "RUNNER_BUSY", "Runner still has active attempts");
+            throw ApiError(409, "RUNNER_BUSY", "Runner 仍有运行中的任务，无法永久删除");
         }
         if (!impl_->jobs.PurgeRunner(id)) {
-            throw ApiError(409, "VERSION_CONFLICT", "Runner changed; read the latest version");
+            throw ApiError(409, "VERSION_CONFLICT", "Runner 已被其他操作修改，请刷新后重试");
         }
         impl_->IdentityEvent("JobRunnerPurged", id, existing->version + 1, actor);
     });
